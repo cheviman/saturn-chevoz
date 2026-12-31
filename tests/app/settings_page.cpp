@@ -12,7 +12,7 @@
  *                  which shows for that game only.
  *    Version:      0.3.2
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.3.2: the marks, #371; the X's place, #373), 27-12-2026 (0.3.1: the X, #369; the frame rate in the title, #370), 26-12-2026 (0.3.0: every item, and the per-game override through the page, #91), 29-11-2026
+ *    Modified:     31-12-2026 (the GPU rows and a settings.ini saved before, #382), 27-12-2026 (0.3.2: the marks, #371; the X's place, #373), 27-12-2026 (0.3.1: the X, #369; the frame rate in the title, #370), 26-12-2026 (0.3.0: every item, and the per-game override through the page, #91), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -319,6 +319,54 @@ static bool pressHost(App& app, SDL_JoystickID id, SDL_GamepadButton button)
 	return captureBinding(app, event);
 }
 
+// The two GPU rows of Video say they only show the picture (#382), and a settings.ini saved before they were
+// reworded still loads: the keys and values are those, written here as that file has them.
+static void gpuRowsCheck(App& app, const fs::path& folder)
+{
+	const fs::path old = folder / "gpu-rows";
+	fs::create_directories(old);
+	std::ofstream(old / "settings.ini") << "video.gpu_backend = vulkan\nvideo.gpu_adapter = warp\n";
+	const Settings before = app.settings;
+	expect(app.settings.load(old.string()), "a settings.ini saved before loads");
+	applySettings(app);
+	expect(app.present.gpuBackend == "vulkan" && app.present.gpuAdapter == "warp",
+		"its GPU backend and adapter are still taken (" + app.present.gpuBackend + ", " + app.present.gpuAdapter + ")");
+
+	openSettingsPage(app, SECTION_VIDEO);
+	for(int i = 0; i < SETTLE_FRAMES; i++) frame(app);
+	// The page's text, as ImGui logs what it renders: the rows' labels and help lines.
+	ImGui_ImplNull_NewFrame();
+	ImGui::NewFrame();
+	ImGui::LogToBuffer();
+	drawUserLayer(app);
+	const std::string text = ImGui::GetCurrentContext()->LogBuffer.c_str();
+	ImGui::LogFinish();
+	ImGui::Render();
+	// The log breaks a wrapped line where the page does, so the words are compared with every break as one space.
+	std::string words;
+	for(const char c : text)
+		if(c != '\n' && c != '\r' && c != ' ') words += c;
+		else if(!words.empty() && words.back() != ' ') words += ' ';
+	const auto times = [&words](const std::string& what)
+	{
+		int n = 0;
+		for(size_t at = words.find(what); at != std::string::npos; at = words.find(what, at + 1)) n++;
+		return n;
+	};
+#ifdef _WIN32
+	const int rows = 2;
+	expect(times("Window's GPU adapter") == 1, "the adapter's row is the window's:\n" + words);
+#else
+	const int rows = 1;
+#endif
+	expect(times("Window's GPU backend") == 1, "the backend's row is the window's:\n" + words);
+	expect(times("shows the finished picture in the window; the game's speed doesn't depend on it") == rows,
+		"each GPU row says the game's speed doesn't depend on it:\n" + words);
+	closeSettingsPage(app);
+	app.settings = before;
+	applySettings(app);
+}
+
 // Every item the other checks don't set, from the pad alone, read back by a second Settings (#91).
 static void everyItemCheck(App& app, const fs::path& folder)
 {
@@ -609,6 +657,7 @@ int main(int argc, char** argv)
 	expect(again.getBool(KEY_INTEGER_SCALE, false), "Integer scaling survives the restart");
 	expect(again.get(KEY_ASPECT, "tv") == app.settings.get(KEY_ASPECT, "tv"), "Aspect survives the restart");
 
+	gpuRowsCheck(app, folder);
 	libraryCheck(app, folder);
 	everyItemCheck(app, folder);
 	importCheck(folder / "import");

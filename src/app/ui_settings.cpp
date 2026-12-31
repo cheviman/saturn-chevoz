@@ -6,7 +6,7 @@
  *                  reads and writes settings.ini through player_settings.h's keys; the pad alone reaches all of it.
  *    Version:      0.2.6
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.2.6: the marks of the device in use, #371; the design's head, rows and switches, #373), 27-12-2026 (0.2.5: the X that closes the page, #369; the frame rate in the title, #370), 26-12-2026 (0.2.4: a folder list a gamepad walks, for the first BIOS or library folder, and the
+ *    Modified:     31-12-2026 (outlines, chevron, line heights as the design's, #137), 31-12-2026 (the GPU rows say they are the window's, #382), 27-12-2026 (0.2.6: the marks of the device in use, #371; the design's head, rows and switches, #373), 27-12-2026 (0.2.5: the X that closes the page, #369; the frame rate in the title, #370), 26-12-2026 (0.2.4: a folder list a gamepad walks, for the first BIOS or library folder, and the
  *                  binding capture, taken from main.cpp so a test drives it, #91), 21-12-2026 (0.2.3: the Action Replay in Expansion, #295), 18-12-2026 (0.2.2: the GPU adapter row and the one in use, #293), 16-12-2026 (0.2.1: the port's kind, SATURN pad, 3D Control Pad or Arcade Racer, #260)
  *    Author:       Sebastian Toyos
  */
@@ -58,6 +58,9 @@ namespace app
 	constexpr float CONTENT_MAX_WIDTH = 920.0f;    // the groups' width in the design; a wider window centres them
 	constexpr float SUBTITLE_SIZE = 13.0f;
 	constexpr float HEAD_GAP = 4.0f;               // the title and its line
+	// The design's line of text is 1.21 of its size (Inter's), ImGui's is the size itself: under the title and its line
+	// the groups sat 7 points higher than the frame's.
+	constexpr float LINE_SPARE = 0.21f;
 	constexpr float GROUP_ROUNDING = 12.0f;
 	constexpr float ROW_PAD_X = 18.0f;
 	constexpr float ROW_PAD_Y = 14.0f;
@@ -76,6 +79,7 @@ namespace app
 	constexpr float PICKER_HEIGHT = 31.0f;
 	constexpr float PICKER_PAD_X = 12.0f;
 	constexpr float PICKER_CHEVRON_GAP = 10.0f;
+	constexpr float PICKER_CHEVRON_SIZE = 11.0f;
 	constexpr float PICKER_MIN_WIDTH = 140.0f;
 	constexpr float SLIDER_WIDTH = 220.0f;
 	constexpr float BUTTON_HEIGHT = 36.0f;
@@ -449,7 +453,13 @@ namespace app
 		ImGui::PushStyleColor(ImGuiCol_Button, theme::RAISED);
 		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::RAISED);
 		ImGui::SetNextItemWidth(w);
-		if(ImGui::BeginCombo("##pick", shown.c_str()))
+		// The row's list, not the popup's that BeginCombo leaves current while it is open.
+		ImDrawList* const rowList = ImGui::GetWindowDrawList();
+		const ImVec2 pickAt = ImGui::GetCursorScreenPos();
+		const bool open = ImGui::BeginCombo("##pick", shown.c_str(), ImGuiComboFlags_NoArrowButton);
+		theme::drawIcon(rowList, p.app.fonts.ui, PICKER_CHEVRON_SIZE * k,
+			ImVec2(pickAt.x + w - (PICKER_PAD_X + PICKER_CHEVRON_SIZE * 0.5f) * k, pickAt.y + PICKER_HEIGHT * k * 0.5f), theme::DIM, ICON_CHEVRON_DOWN);
+		if(open)
 		{
 			for(size_t i = 0; i < values.size(); i++)
 			{
@@ -752,7 +762,7 @@ namespace app
 		theme::tooltip(app.fonts.ui, app.hintPad ? "Close" : "Close (Esc)", k);
 		ImGui::SetCursorPos(ImVec2(left, CONTENT_PAD_TOP * k));
 		textAt(app.fonts.uiBold, theme::FONT_SIZE_TITLE, theme::TEXT, title.c_str(), k);
-		ImGui::SetCursorPos(ImVec2(left, (CONTENT_PAD_TOP + theme::FONT_SIZE_TITLE + HEAD_GAP) * k));
+		ImGui::SetCursorPos(ImVec2(left, (CONTENT_PAD_TOP + theme::FONT_SIZE_TITLE * (1.0f + LINE_SPARE) + HEAD_GAP) * k));
 		ImGui::PushFont(app.fonts.ui, SUBTITLE_SIZE * k);
 		ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
 		ImGui::PushTextWrapPos(std::min(left + p.width, right - close - ROW_CONTROL_GAP * k));
@@ -760,6 +770,7 @@ namespace app
 		ImGui::PopTextWrapPos();
 		ImGui::PopStyleColor();
 		ImGui::PopFont();
+		ImGui::Dummy(ImVec2(0.0f, SUBTITLE_SIZE * LINE_SPARE * k - ImGui::GetStyle().ItemSpacing.y));
 		return pressed;
 	}
 
@@ -877,6 +888,9 @@ namespace app
 		rowBool(p, KEY_TITLE_RATE, false, "Frames per second", "In the window's title bar while a game runs");
 		groupEnd(p);
 
+		// The two GPU rows only choose what puts the finished picture in the window (present.cpp blits it), and read as
+		// if they chose what draws the game: a player of a slow one picked "GPU only" for speed (#382).
+		static const char* const WINDOW_GPU_HELP = "Only shows the finished picture in the window; the game's speed doesn't depend on it. Applies on restart";
 		// The GPU backends SDL_GPU has on each platform.
 #if defined(_WIN32)
 		static const char* const GPU_VALUES[] = { "auto", "direct3d12", "vulkan" };
@@ -891,15 +905,15 @@ namespace app
 		groupBegin(p);
 		rowBool(p, KEY_VSYNC, true, "Vsync", "The picture waits for the screen; the sound sets the speed either way");
 		rowChoice(p, KEY_GPU_BACKEND, "auto", GPU_VALUES, GPU_NAMES, static_cast<int>(sizeof GPU_VALUES / sizeof GPU_VALUES[0]),
-			"GPU backend", "Applies on restart");
+			"Window's GPU backend", WINDOW_GPU_HELP);
 #if defined(_WIN32)
 		// Direct3D 12's adapter (#293): Windows' software one (WARP) runs where a GPU's device is lost, as Windows
 		// Sandbox's paravirtualized GPU is; Auto falls back to it only when the GPU fails before the first frame.
 		static const char* const ADAPTER_VALUES[] = { "auto", "hardware", "warp" };
 		static const char* const ADAPTER_NAMES[] = { "Auto", "GPU only", "Software" };
-		const std::string adapterHelp = "Applies on restart. Now: " + (p.app.gpuInUse.empty() ? std::string("?") : p.app.gpuInUse);
+		const std::string adapterHelp = std::string(WINDOW_GPU_HELP) + ". Now: " + (p.app.gpuInUse.empty() ? std::string("?") : p.app.gpuInUse);
 		rowChoice(p, KEY_GPU_ADAPTER, "auto", ADAPTER_VALUES, ADAPTER_NAMES, static_cast<int>(sizeof ADAPTER_VALUES / sizeof ADAPTER_VALUES[0]),
-			"GPU adapter", adapterHelp.c_str());
+			"Window's GPU adapter", adapterHelp.c_str());
 #endif
 		groupEnd(p);
 	}
@@ -983,6 +997,7 @@ namespace app
 		const ImVec2 card = ImGui::GetCursorScreenPos();
 		const ImVec2 cardEnd(card.x + p.width, card.y + CTRL_DEVICE_HEIGHT * k);
 		draw->AddRectFilled(card, cardEnd, theme::SURFACE, GROUP_ROUNDING * k);
+		draw->AddRect(card, cardEnd, theme::LINE, GROUP_ROUNDING * k);
 		const ImVec2 box(card.x + CTRL_DEVICE_PAD_X * k, card.y + (CTRL_DEVICE_HEIGHT - CTRL_ICON_BOX) * 0.5f * k);
 		draw->AddRectFilled(box, ImVec2(box.x + CTRL_ICON_BOX * k, box.y + CTRL_ICON_BOX * k), theme::ACCENT_SOFT, CTRL_ICON_ROUNDING * k);
 		theme::drawIcon(draw, app.fonts.ui, CTRL_ICON_SIZE * k, ImVec2(box.x + CTRL_ICON_BOX * 0.5f * k, box.y + CTRL_ICON_BOX * 0.5f * k), theme::ACCENT, ICON_GAMEPAD);
@@ -1006,7 +1021,7 @@ namespace app
 		const float textX = box.x + (CTRL_ICON_BOX + CTRL_ICON_GAP) * k;
 		const float textH = (theme::FONT_SIZE + CTRL_NAME_GAP + theme::FONT_SIZE_SMALL) * k;
 		const float textY = card.y + (CTRL_DEVICE_HEIGHT * k - textH) * 0.5f;
-		drawText(p, app.fonts.ui, theme::FONT_SIZE, ImVec2(textX, textY), theme::TEXT, name.c_str());
+		drawText(p, app.fonts.uiBold, theme::FONT_SIZE, ImVec2(textX, textY), theme::TEXT, name.c_str());
 		drawText(p, app.fonts.ui, theme::FONT_SIZE_SMALL, ImVec2(textX, textY + (theme::FONT_SIZE + CTRL_NAME_GAP) * k),
 			theme::DIM, line.c_str());
 		if(pad)
@@ -1076,16 +1091,18 @@ namespace app
 				drawText(p, app.fonts.ui, theme::FONT_SIZE, ImVec2(rLo.x + CTRL_ROW_PAD_X * k, rLo.y + (CTRL_ROW_HEIGHT - theme::FONT_SIZE) * 0.5f * k),
 					theme::TEXT, padBindingLabel(button));
 				const std::string bound = capturing ? std::string("Press a button\xE2\x80\xA6") : bindingLabel(pad, app.padMaps[port].bind[button]);
-				ImGui::PushFont(app.fonts.ui, theme::FONT_SIZE_SMALL * k);
+				ImGui::PushFont(app.fonts.mono, theme::FONT_SIZE_SMALL * k);
 				const ImVec2 bs = ImGui::CalcTextSize(bound.c_str());
 				ImGui::PopFont();
 				const float cw = bs.x + 2.0f * CTRL_CHIP_PAD_X * k;
 				const ImVec2 cLo(rHi.x - CTRL_ROW_PAD_X * k - cw, rLo.y + (CTRL_ROW_HEIGHT - CTRL_CHIP_HEIGHT) * 0.5f * k);
 				draw->AddRectFilled(cLo, ImVec2(cLo.x + cw, cLo.y + CTRL_CHIP_HEIGHT * k), capturing ? theme::ACCENT : theme::RAISED,
 					CTRL_CHIP_ROUNDING * k);
-				drawText(p, app.fonts.ui, theme::FONT_SIZE_SMALL, ImVec2(cLo.x + CTRL_CHIP_PAD_X * k, cLo.y + (CTRL_CHIP_HEIGHT * k - bs.y) * 0.5f),
+				if(!capturing) draw->AddRect(cLo, ImVec2(cLo.x + cw, cLo.y + CTRL_CHIP_HEIGHT * k), theme::LINE, CTRL_CHIP_ROUNDING * k);
+				drawText(p, app.fonts.mono, theme::FONT_SIZE_SMALL, ImVec2(cLo.x + CTRL_CHIP_PAD_X * k, cLo.y + (CTRL_CHIP_HEIGHT * k - bs.y) * 0.5f),
 					capturing ? theme::ON_ACCENT : theme::TEXT, bound.c_str());
 			}
+			draw->AddRect(lo, ImVec2(lo.x + colW, lo.y + h), theme::LINE, GROUP_ROUNDING * k);
 			bottom = std::max(bottom, lo.y + h);
 		}
 		ImGui::SetCursorScreenPos(ImVec2(mapTop.x, bottom));
@@ -1094,7 +1111,9 @@ namespace app
 		// The footer: what the pad does now, and the way back to the database's mapping.
 		ImGui::PushFont(app.fonts.ui, CTRL_FOOTER_SIZE * k);
 		ImGui::PushStyleColor(ImGuiCol_Text, theme::MUTED);
+		ImGui::PushStyleColor(ImGuiCol_Text, theme::ACCENT);
 		ImGui::TextUnformatted(ICON_CIRCLE_DOT);
+		ImGui::PopStyleColor();
 		ImGui::SameLine();
 		const PadKind kind = app.padMaps[port].kind;
 		const std::string choose = "Choose a button with " + (app.hintPad ? padMark(app.hintPad, PadButton::SOUTH).name : std::string("a click or Enter")) + ", then press the pad's button for it. ";

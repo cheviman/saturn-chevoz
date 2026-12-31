@@ -7,7 +7,7 @@
  *                  has no frame in the file: it is made of the gallery's bars, buttons, sizes and colours.
  *    Version:      0.2.3
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.2.3: the marks of the device in use, #371; the design's buttons, #373), 27-12-2026 (0.2.2: Start on the first screen, #367; the button that reads the folders again, #368), 27-12-2026 (0.2.1: paths taken as UTF-8, #356), 22-12-2026 (#137: the set up screen), 30-11-2026
+ *    Modified:     31-12-2026 (the design's: the table's border, the pad's green mark, the ellipsis, #137), 27-12-2026 (0.2.3: the marks of the device in use, #371; the design's buttons, #373), 27-12-2026 (0.2.2: Start on the first screen, #367; the button that reads the folders again, #368), 27-12-2026 (0.2.1: paths taken as UTF-8, #356), 22-12-2026 (#137: the set up screen), 30-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_gallery.h"
@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 
 namespace saturn
 {
@@ -318,9 +319,10 @@ namespace app
 
 	// A row of the IP.BIN table: the label on the left, the value on the right in the mono font, every other row
 	// with the zebra's wash.
-	static void tableRow(App& app, ImDrawList* dl, ImVec2 at, float width, float k, int row, const char* label, const std::string& value)
+	static void tableRow(App& app, ImDrawList* dl, ImVec2 at, float width, float k, int row, int rows, const char* label, const std::string& value)
 	{
-		if(row % 2 == 0) dl->AddRectFilled(at, ImVec2(at.x + width, at.y + ROW_HEIGHT * k), theme::ZEBRA, theme::ROUNDING_ROW * k);
+		const ImDrawFlags corners = row == 0 ? ImDrawFlags_RoundCornersTop : row == rows - 1 ? ImDrawFlags_RoundCornersBottom : ImDrawFlags_RoundCornersNone;
+		if(row % 2 == 0) dl->AddRectFilled(at, ImVec2(at.x + width, at.y + ROW_HEIGHT * k), theme::ZEBRA, theme::ROUNDING * k, corners);
 		const float y = at.y + (ROW_HEIGHT * k - SIZE_SMALL * k) * 0.5f;
 		textAt(dl, app.fonts.ui, SIZE_SMALL, k, ImVec2(at.x + ROW_INSET * k, y), theme::DIM, label);
 		const float labelRoom = app.fonts.ui->CalcTextSizeA(SIZE_SMALL * k, FLT_MAX, 0.0f, label).x + 2 * ROW_INSET * k;
@@ -382,11 +384,16 @@ namespace app
 		textAt(dl, app.fonts.ui, SIZE_SMALL, k, at, theme::DIM, source.c_str(), w);
 		at.y += (SIZE_SMALL + 2.0f + 14.0f) * k;
 		// The IP.BIN table: what identifies the disc.
+		// The area letters apart, as the design writes them.
+		std::string areas;
+		for(const char c : d->region) { if(!areas.empty()) areas += ' '; areas += c; }
 		const struct { const char* label; std::string value; } rows[] = {
-			{ "Title (IP.BIN)", d->title }, { "Product", d->product }, { "Version", d->version }, { "Region", d->region },
+			{ "Title (IP.BIN)", d->title }, { "Product", d->product }, { "Version", d->version }, { "Region", areas },
 			{ "Peripherals", d->peripherals } };
+		const ImVec2 table = at;
 		int n = 0;
-		for(const auto& row : rows) { tableRow(app, dl, at, w, k, n++, row.label, row.value); at.y += ROW_HEIGHT * k; }
+		for(const auto& row : rows) { tableRow(app, dl, at, w, k, n++, (int)std::size(rows), row.label, row.value); at.y += ROW_HEIGHT * k; }
+		dl->AddRect(table, ImVec2(table.x + w, at.y), theme::LINE, theme::ROUNDING * k);
 		at.y += 14.0f * k;
 		// The stats: played and last played.
 		const float sw = (w - STAT_GAP * k) * 0.5f;
@@ -490,7 +497,10 @@ namespace app
 		float right = width - EDGE * k - ps.x - 2 * PAD_PILL_X * k;
 		const float pillH = ps.y + 2 * PAD_PILL_Y * k;
 		dl->AddRect(ImVec2(o.x + right, cy - pillH * 0.5f), ImVec2(o.x + width - EDGE * k, cy + pillH * 0.5f), theme::LINE, pillH * 0.5f);
-		dl->AddText(app.fonts.ui, SIZE_SMALL * k, ImVec2(o.x + right + PAD_PILL_X * k, cy - ps.y * 0.5f), padConnected ? theme::MUTED : theme::DIM, pad);
+		const ImVec2 words(o.x + right + PAD_PILL_X * k, cy - ps.y * 0.5f);
+		dl->AddText(app.fonts.ui, SIZE_SMALL * k, words, padConnected ? theme::MUTED : theme::DIM, pad);
+		// The mark again over the line's own, in the design's green: one string keeps the two centred alike.
+		if(padConnected) dl->AddText(app.fonts.ui, SIZE_SMALL * k, words, theme::OK, ICON_GAMEPAD);
 		right -= BAR_GAP * k + SEARCH_HEIGHT * k;
 		ImGui::SetCursorPos(ImVec2(right, (TOP_BAR_HEIGHT - SEARCH_HEIGHT) * 0.5f * k));
 		if(iconButton(app, "settings", ICON_GEAR, SEARCH_HEIGHT, theme::SURFACE, theme::MUTED, k))
@@ -557,7 +567,7 @@ namespace app
 		const ImVec2 sb(sa.x + searchW, sa.y + SEARCH_HEIGHT * k);
 		dl->AddRectFilled(sa, sb, theme::SURFACE, theme::ROUNDING * k);
 		dl->AddRect(sa, sb, hot ? theme::ACCENT : theme::LINE, theme::ROUNDING * k, 0, hot ? FOCUS_RING * k : 1.0f);
-		const std::string shown = state.search.empty() ? "Search title, product number..." : state.search;
+		const std::string shown = state.search.empty() ? "Search title, product number\xE2\x80\xA6" : state.search;
 		const ImVec2 qs = app.fonts.ui->CalcTextSizeA(SIZE_CARD * k, FLT_MAX, 0.0f, ICON_MAGNIFYING_GLASS);
 		theme::drawIcon(dl, app.fonts.ui, SIZE_VALUE * k, ImVec2(sa.x + 21.5f * k, (sa.y + sb.y) * 0.5f), theme::DIM, ICON_MAGNIFYING_GLASS);
 		textAt(dl, app.fonts.ui, SIZE_CARD, k, ImVec2(sa.x + 39 * k, sa.y + (SEARCH_HEIGHT * k - qs.y) * 0.5f),
@@ -601,7 +611,7 @@ namespace app
 		ImGui::SetNextItemWidth(rowWidth);
 		if(ImGui::IsWindowAppearing() && !byPad) ImGui::SetKeyboardFocusHere();
 		bool done = false;
-		if(ImGui::InputTextWithHint("##query", ICON_MAGNIFYING_GLASS "  Search title, product number...", text, sizeof text, ImGuiInputTextFlags_EnterReturnsTrue))
+		if(ImGui::InputTextWithHint("##query", ICON_MAGNIFYING_GLASS "  Search title, product number\xE2\x80\xA6", text, sizeof text, ImGuiInputTextFlags_EnterReturnsTrue))
 			done = true;
 		state.search = text;
 		ImGui::Spacing();
