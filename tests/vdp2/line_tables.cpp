@@ -6,9 +6,11 @@
  *                  (Figures 7.2 and 7.4, pp.173-175: one entry per line, both fields' lines stored together in
  *                  double-density interlace). The core before #51 fails grow_240, grow_448 and tvmd_between and
  *                  passes the controls (steady_224, shrink_224 and every first frame).
- *    Version:      0.1.1
+ *                  And a cell screen's horizontal line scroll past 1023 (#194), which the core before took modulo
+ *                  1024 whatever the map's width: it fails map_2048 and wrap_2048 and passes map_1024.
+ *    Version:      0.1.2
  *    Created:      28-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     31-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -36,7 +38,15 @@ namespace
 	constexpr uint32_t CYCB0U = 0x1A;    // VRAM-B0 T4-T7
 	constexpr uint32_t BGON = 0x20;      // screen display enable, p.48
 	constexpr uint32_t CHCTLA = 0x28;    // character control A, p.60
+	constexpr uint32_t PNCN0 = 0x30;     // pattern name control NBG0, p.76
+	constexpr uint32_t PLSZ = 0x3A;      // plane size, p.80
 	constexpr uint32_t MPOFN = 0x3C;     // map offset (bitmap base), p.85
+	constexpr uint32_t MPABN0 = 0x40;    // map, NBG0's planes A and B, p.87
+	constexpr uint32_t MPCDN0 = 0x42;    // and C and D
+	constexpr uint32_t SCXIN0 = 0x70;    // NBG0's horizontal scroll, p.123
+	constexpr uint32_t SCRCTL = 0x9A;    // line and vertical cell scroll control, p.137
+	constexpr uint32_t LSTA0U = 0xA0;    // NBG0's line scroll table address, p.138
+	constexpr uint32_t LSTA0L = 0xA2;
 	constexpr uint32_t LCTAU = 0xA8;     // line color screen table address, p.173
 	constexpr uint32_t LCTAL = 0xAA;
 	constexpr uint32_t BKTAU = 0xAC;     // back screen table address, p.176
@@ -76,6 +86,17 @@ namespace
 	constexpr uint16_t LNCLEN_NBG0_SPRITE = 0x0021;  // N0LCEN bit 0, SPLCEN bit 5
 	// Color calculation: NBG0 added to second image (p.240)
 	constexpr uint16_t CCCTL_NBG0_ADD = 0x0101;      // N0CCEN bit 0, CCMD bit 8
+
+	// The line scroll's scene: NBG0 of 8x8 cells of 16 colours, one-word pattern names, every page of the map at 0
+	constexpr uint16_t CYC_NBG0_CELLS = 0x04FF;      // its pattern name at T0 and its character at T1 (p.40)
+	constexpr uint16_t PNCN0_ONE_WORD = 0x8002;      // N0PNB, and the character number's bits 14-10 at 2: from 0x10000 on
+	constexpr uint32_t CELL_ADDR = 0x10000;
+	constexpr uint16_t PLSZ_NBG0_2X1 = 0x0001;       // planes of 2 pages across and 1 down
+	constexpr uint32_t PAGE_BYTES = 0x2000;          // 64x64 one-word names
+	constexpr int PAGE_CELLS = 64;
+	constexpr int MAP_PAGES = 4;                     // the 2x1 planes A and B; two 1x1 planes are the first two pages
+	constexpr uint16_t SCRCTL_N0LSCX = 0x0002;
+	constexpr uint32_t SCROLL_ADDR = 0x18000;
 
 	// Colours (RGB555: B bits 14-10, G 9-5, R 4-0). Bit 15 set on the bitmap's pixels: a 32K-colour bitmap pixel with bit 15 at 0 is transparent.
 	constexpr uint16_t TOP = 0xC10C;    // r5 12, g5 8, b5 16, bit 15
@@ -191,6 +212,14 @@ namespace
 		}
 	};
 
+	// The colour RAM address the map shows at column x: the cell's dots are 1 to 8 across, and the palette changes with
+	// the cell, never the same 1024 dots further on
+	int cellColour(int x)
+	{
+		const int cell = x >> 3;
+		return (((cell ^ (cell >> 4)) & 15) << 4) | ((x & 7) + 1);
+	}
+
 	int cases = 0, failed = 0;
 
 	// a frame() that could not render counts as one failed case (its message is printed there)
@@ -253,6 +282,58 @@ namespace
 		}
 		std::printf("\n");
 		failed++;
+	}
+
+	// A map of cells with a horizontal line scroll of `table` over a screen scroll of `scroll` (#194): the sum is the
+	// first dot's column (p.131), and the map repeats past its width (p.114)
+	void checkLineScroll(const char* name, uint16_t planes, int mapWidth, uint16_t scroll, uint16_t table)
+	{
+		cases++;
+		Rig r;
+		r.reg(TVMD, TV_224);
+		r.reg(BGON, BGON_NBG0);
+		r.reg(PRINA, PRINA_NBG0_7);
+		r.reg(CYCA0L, CYC_NBG0_CELLS);
+		for(uint32_t at : { CYCA0U, CYCB0L, CYCB0U }) r.reg(at, CYC_NONE);
+		r.reg(PNCN0, PNCN0_ONE_WORD);
+		r.reg(PLSZ, planes);
+		// Planes B and D: the pages after A's. The map register counts pages, whatever the plane's size (Vdp2::_calcPlaneAddr)
+		const uint16_t map = static_cast<uint16_t>((planes == PLSZ_NBG0_2X1 ? 2 : 1) << 8);
+		r.reg(MPABN0, map);
+		r.reg(MPCDN0, map);
+		r.reg(SCXIN0, scroll);
+		r.reg(SCRCTL, SCRCTL_N0LSCX);
+		r.reg(LSTA0U, static_cast<uint16_t>(SCROLL_ADDR >> 17));
+		r.reg(LSTA0L, static_cast<uint16_t>(SCROLL_ADDR >> 1));
+		for(int page = 0; page < MAP_PAGES; page++)
+			for(int row = 0; row < PAGE_CELLS; row++)
+				for(int col = 0; col < PAGE_CELLS; col++)
+					r.vramWord(page * PAGE_BYTES + (row * PAGE_CELLS + col) * 2,
+						static_cast<uint16_t>((cellColour((page * PAGE_CELLS + col) * 8) >> 4) << 12));
+		for(uint32_t row = 0; row < 8; row++) { r.vramWord(CELL_ADDR + row * 4, 0x1234); r.vramWord(CELL_ADDR + row * 4 + 2, 0x5678); }
+		for(uint32_t line = 0; line < MAX_LINES; line++) r.vramWord(SCROLL_ADDR + line * 4, table);   // the integer part, bits 26-16
+		for(int j = 0; j < 256; j++)
+		{
+			r.bus->cram[j * 2] = static_cast<uint8_t>(lineWord(j) >> 8);
+			r.bus->cram[j * 2 + 1] = static_cast<uint8_t>(lineWord(j) & 0xFF);
+		}
+		std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(r.vdp2->configFromRegisters());
+		r.vdp2->render(cfg.get());
+		const saturn::Vdp2& v = *r.vdp2;
+		for(int y = 0; y < v.height; y++)
+			for(int x = 0; x < v.width; x++)
+			{
+				const int column = (scroll + table + x) % mapWidth;
+				const Rgb want = lineRgb(cellColour(column));
+				const size_t o = (static_cast<size_t>(y) * v.width + x) * RGBA;
+				const Rgb got = { v.fb[o], v.fb[o + 1], v.fb[o + 2] };
+				if(got == want) continue;
+				std::printf("%s: (%d,%d) isn't the map's column %d: expected %02x%02x%02x, got %02x%02x%02x%s\n", name, x, y, column,
+					want[0], want[1], want[2], got[0], got[1], got[2], got == lineRgb(cellColour(column % 1024)) ? ", column modulo 1024's" : "");
+				failed++;
+				return;
+			}
+		std::printf("%s: same frame\n", name);
 	}
 }
 
@@ -321,6 +402,10 @@ int main()
 			frameFailed();
 		}
 	}
+	// 6. #194: a line scroll past 1023 on a map 2048 dots wide, one that goes round it, and a map of 1024 (control)
+	checkLineScroll("map_2048", PLSZ_NBG0_2X1, 2048, 0, 1404);
+	checkLineScroll("wrap_2048", PLSZ_NBG0_2X1, 2048, 500, 1400);
+	checkLineScroll("map_1024", 0, 1024, 0, 1404);
 	std::printf("%d of %d line table cases\n", cases - failed, cases);
 	return failed == 0 ? 0 : 1;
 }

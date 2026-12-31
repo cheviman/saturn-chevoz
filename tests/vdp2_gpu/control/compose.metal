@@ -583,12 +583,13 @@ Dot scrollDot(uint run, uint scr, uint lscr, uint x)
 	uint mosaic = param(scr + SCR_MOSAIC);
 	uint column = mosaic > 1u ? (x / mosaic) * mosaic : x;
 	uint sx = uint(int(param(lscr + LSCR_X) + column * param(lscr + LSCR_STEP)) >> 8) & param(scr + SCR_SIZE + SIZE_XMASK);
+	uint flags = param(scr + SCR_FLAGS);
 	uint table = param(lscr + LSCR_X_TABLE);
-	if(table != 0u) sx = (sx + table) & 0x3FFu;
+	// A cell screen's sum wraps at its map, a bit map's at 1024 (#194; _renderNBG)
+	if(table != 0u) sx = (sx + table) & ((flags & SCRF_BITMAP) != 0u ? 0x3FFu : param(scr + SCR_SIZE + SIZE_XMASK));
 	uint sy = param(lscr + LSCR_Y);
 	uint cells = param(scr + SCR_VCELL);
 	if(cells != 0u) sy = (sy + param(cells + (x >> 3))) & 0x1FFu;
-	uint flags = param(scr + SCR_FLAGS);
 	if((flags & SCRF_BITMAP) == 0u) return mapDot(run, scr, scr + SCR_SIZE, scr + SCR_PLANES, sx, sy);
 	Dot d = fetchDot(run, scr, param(scr + SCR_CHARACTERS), sx, sy, param(scr + SCR_PALETTE), param(scr + SCR_CELL_WIDTH));
 	d.pr = (flags & SCRF_BITMAP_PR) != 0u ? 1u : 0u;

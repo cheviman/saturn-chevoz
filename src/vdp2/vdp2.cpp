@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.19
+ *    Version:      0.1.20
  *    Created:      17-11-2026
- *    Modified:     31-12-2026 (0.1.19: #383, render()'s decoding in functions, for the GPU's composer), 26-12-2026 (0.1.18: #194, a table read per line takes no delta KAx; 0.1.17: #344, the coefficient table in color RAM with CRKTE), 21-12-2026 (0.1.16: #262, patternName split out of _pixelOfName; the back and line screens' table
+ *    Modified:     31-12-2026 (0.1.20: #194, a cell screen's line scroll wraps at its map), 31-12-2026 (0.1.19: #383, render()'s decoding in functions, for the GPU's composer), 26-12-2026 (0.1.18: #194, a table read per line takes no delta KAx; 0.1.17: #344, the coefficient table in color RAM with CRKTE), 21-12-2026 (0.1.16: #262, patternName split out of _pixelOfName; the back and line screens' table
  *                  addresses kept), 10-12-2026 (#259 asks whether the console's OR is per cell)
  *    Author:       Sebastian Toyos
  */
@@ -1620,7 +1620,7 @@ void Vdp2::_readMosaic(LayerConfig& layer, int bit)
 #define VDP2_LS_SCROLL_SHIFT 8
 #define VDP2_LS_SCROLL_MASK 0x7FFFF
 #define VDP2_LS_FRACTION 256.0
-// The horizontal scroll taken whole, bits 26-16, and the wrap the native has always given its sum (#63, //?)
+// The horizontal scroll taken whole, bits 26-16, and the wrap the native has always given a bit map's sum (#63, //?)
 #define VDP2_LS_X_SHIFT 16
 #define VDP2_LS_X_MASK 0x7FF
 #define VDP2_LS_X_WRAP 0x3FF
@@ -2888,6 +2888,9 @@ void Vdp2::_renderNBG(const LayerConfig& layer)
 	const int winFixed = this->_noWindows(win) ? this->_testBothWindows(win, 0, 0) : -1;
 	const bool ccFixed = this->_noWindows(winCC) ? (this->_testBothWindows(winCC, 0, 0) != 0) : false;
 	if(winFixed == 0) return;                   // the whole layer is clipped
+	// The table's 11-bit scroll is added to the screen's (Figure 5.4, p. 132; p. 131), and past the display area the
+	// screen repeats (p. 114): a cell screen's sum wraps at its map, 1024 dots or 2048 (#194). A bit map's: _scrollLine.
+	const int xWrap = layer.bitmap ? VDP2_LS_X_WRAP : layer.xmask;
 
 	for(int j = this->_fieldStart; j < this->_drawEnd(); j += this->_fieldStep)
 	{
@@ -2905,7 +2908,7 @@ void Vdp2::_renderNBG(const LayerConfig& layer)
 
 			const int im = (mzx > 1) ? (static_cast<int>(std::floor(static_cast<double>(i) / mzx)) * mzx) : i;
 			int x = static_cast<int>(std::floor(static_cast<double>(layer.scrollX) + im * incx)) & layer.xmask;
-			if(offsetX) x = (x + offsetX) & VDP2_LS_X_WRAP;
+			if(offsetX) x = (x + offsetX) & xWrap;
 
 			// Vertical cell scroll: one offset per cell column.
 			int yy = y;
@@ -2945,7 +2948,7 @@ Vdp2::ScrollLine Vdp2::_scrollLine(const LayerConfig& layer, const LineScrollTab
 	at.y = static_cast<int>(std::floor(yf)) & layer.ymask;
 
 	at.incx = (layer.lineScroll & 0x4) ? lsTables.zoom[jm] : incx0;
-	// The table's horizontal scroll, a whole number added after the plane's mask and wrapped at 1024.
+	// The table's horizontal scroll, a whole number added after the plane's mask; a bit map's sum wraps at 1024.
 	//? Figure 5.4 (p. 132) gives the table 8 fraction bits and the display area wraps a bit map at its
 	//? width (Table 4.12, p. 114), but Street Fighter Alpha's CAPCOM logo (frame 1200, a 512-wide bit map of
 	//? 16,770,000 colours, offsets of 64 k) is drawn whole only this way, the reading the native had before
