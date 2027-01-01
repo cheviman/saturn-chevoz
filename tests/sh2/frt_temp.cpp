@@ -99,7 +99,10 @@ namespace
 
 		uint16_t frcNow()
 		{
-			return static_cast<uint16_t>((cpu.internalRegs[0x12] << 8) | cpu.internalRegs[0x13]);
+			// Through peekByte and not the register bank, which the counter is brought to only when somebody looks (#374)
+			uint8_t temp = 0;
+			const uint8_t high = cpu.peekByte(FRC_H, temp);
+			return static_cast<uint16_t>((high << 8) | cpu.peekByte(FRC_L, temp));
 		}
 	};
 }

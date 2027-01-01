@@ -384,6 +384,10 @@ public:
 		bool active;    // CKS2-CKS0 not 000, "count-up disabled"
 		bool cmfRead;   // RTCSR was read with CMF at 1: a 0 written to CMF now clears it (7.2.5)
 	} rtc;
+	// The timers' cycles until their next event, and what they were when it was worked out (_timersRun): their difference is owed
+	// to the counters. 0 and 0: to be worked out.
+	uint32_t timersLeft = 0, timersSpan = 0;
+	static constexpr uint32_t TIMERS_NO_EVENT = 1u << 30;
 	struct Sci
 	{
 		int64_t tsrUntil;
