@@ -30,9 +30,12 @@ namespace saturn
 		if(netlink) netlink->serialize(s);   // the NetLink's (#355), none in the other cartridges
 		// The half-word a held read takes (#228), only in a cartridge that holds WAIT: no cartridge the machine makes,
 		// so their states are as they were.
+		// (RAM_4M_SAROO is the one that does, and only its states carry it.)
 		if(holdsWait) s.io(heldData);
+		// The SAROO's line, which only its own type has.
+		if(type == Cartridge::RAM_4M_SAROO) s.io(saroo.heldLine);
 		// type, name, id, ctg, kind, window: config (set at construction from the disc's serial, #91).
 		// dram, bupram, rom: wiring (aliases into buf, rebuilt by reset or loadBuffer); clock: wiring (putCartridge);
-		// holdsWait: a test's wiring; linkFromPc, linkToPc: the host's PC side (--comms-link), its bytes in flight not the machine's.
+		// holdsWait: the SAROO's or a test's wiring; linkFromPc, linkToPc: the host's PC side (--comms-link), its bytes in flight not the machine's.
 	}
 }

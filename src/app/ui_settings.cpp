@@ -1237,7 +1237,7 @@ namespace app
 
 	// The cartridges machine::CART_OPTIONS offers, by the names the page shows, in its order.
 	constexpr int CART_COUNT = static_cast<int>(sizeof machine::CART_OPTIONS / sizeof machine::CART_OPTIONS[0]);
-	static const char* const CART_NAMES[] = { "Empty", "4 Mbit", "8 Mbit", "16 Mbit", "32 Mbit", "1 MB RAM", "4 MB RAM", "Action Replay", "NetLink" };
+	static const char* const CART_NAMES[] = { "Empty", "4 Mbit", "8 Mbit", "16 Mbit", "32 Mbit", "1 MB RAM", "4 MB RAM", "4 MB RAM (SAROO)", "Action Replay", "NetLink" };
 	static_assert(sizeof CART_NAMES / sizeof CART_NAMES[0] == CART_COUNT, "a name for each of machine::CART_OPTIONS");
 
 	static void sectionExpansion(Page& p)
