@@ -28,6 +28,10 @@ digital pads (RetroPad B, A, R, Y, X, L, L2, R2 are the Saturn's A, B, C, X, Y, 
 memory in the frontend's saves and, for a backup cartridge, in `<content>.cart.bkr` beside it. Core options: region,
 cartridge and BIOS. No MCP, gdb or other sockets. ctest `libretro_core` drives it with a host of its own.
 
+In RetroArch the core goes in its `cores` folder and `chevoz_libretro.info` in its `info` folder. Copy both: with no
+`.info`, RetroArch 1.22.2 itself closes when it is asked for its status over the network. Checked with that release on
+Windows, Linux and macOS (#93).
+
 ## Building and testing
 
 The same three commands on every platform:
