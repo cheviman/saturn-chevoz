@@ -1187,6 +1187,11 @@ add_test(NAME machine_scsp_sample_grain COMMAND test_machine_scsp_sample_grain)
 add_executable(test_machine_dsp_ring_watch tests/machine/dsp_ring_watch.cpp)
 target_link_libraries(test_machine_dsp_ring_watch PRIVATE chevoz_machine)
 add_test(NAME machine_dsp_ring_watch COMMAND test_machine_dsp_ring_watch)
+# --events-sound's lines (#353): the SH-2's and the SCU DMA's accesses to sound RAM and the 68000's writes there, with
+# who, the address and the value; a range keeps its bytes only; off none; the state is the same.
+add_executable(test_machine_sound_ram_events tests/machine/sound_ram_events.cpp)
+target_link_libraries(test_machine_sound_ram_events PRIVATE chevoz_machine)
+add_test(NAME machine_sound_ram_events COMMAND test_machine_sound_ram_events)
 
 # The time per frame of a crashed program (#122): both SH-2s in an exception loop, R15 walking down.
 add_executable(test_machine_exception_storm tests/machine/exception_storm.cpp)

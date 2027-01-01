@@ -458,7 +458,8 @@ namespace machine
 		const auto ports = bus.ports;
 		const auto tapConnectors = bus.tapConnectors;
 		const auto mednafenDebugOut = bus.mednafenDebugOut;
-		const bool logging = bus.logging, busTrace = bus.traceEvents;
+		const bool logging = bus.logging, busTrace = bus.traceEvents, soundTrace = bus.tracingSoundRam();
+		const uint32_t soundFirst = bus.traceSoundFirst, soundLast = bus.traceSoundLast;
 		const auto unknown = bus.mmioUnknown();
 		const bool cpuTrace = cpu->traceEvents, cpuTracing = cpu->tracing;
 		const bool slaveTrace = cpuSlave->traceEvents, slaveTracing = cpuSlave->tracing;
@@ -517,6 +518,9 @@ namespace machine
 		bus.mednafenDebugOut = mednafenDebugOut;
 		bus.logging = logging;
 		bus.traceEvents = busTrace;
+		bus.traceSoundFirst = soundFirst;
+		bus.traceSoundLast = soundLast;
+		bus.traceSoundRam(soundTrace);
 		bus._mmioUnknown = unknown;
 		bus.scspEngine->keyHook = keyHook;
 		bus.scspEngine->setHook = setHook;

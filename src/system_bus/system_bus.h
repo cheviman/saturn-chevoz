@@ -1290,6 +1290,21 @@ public:
     // the same format as htmlsaturn's bus.js, so the two can be diffed inside a frame.
     bool traceEvents = false;
     void _traceMmio(char kind, uint32_t a, int size, uint32_t value);
+    // --events-sound (#353): with traceEvents, one line too for each access to sound RAM that says something about the
+    // two sides: the SH-2s' and the SCU's reads and writes, and the 68000's writes (its reads are its program's
+    // fetches too). Only offsets traceSoundFirst to traceSoundLast. While on, sound RAM's pages are off the fast path;
+    // off, nothing is asked but one flag at the 68000's writes. It only reads: no state, not saved. A CPU in a proven
+    // idle loop makes no access in the passes it skips, so a poll shows the passes that ran.
+    uint32_t traceSoundFirst = 0, traceSoundLast = 0x7FFFF;
+    void traceSoundRam(bool on);
+    bool tracingSoundRam() const { return this->soundTrace; }
+    // The 68000's write at offset `at` of sound RAM, its instruction's address and its own cycles.
+    void traceSound68k(uint32_t at, uint32_t value, int size, uint32_t pc, int64_t cycle);
+private:
+    bool soundTrace = false;
+    void _traceSound(char kind, const char* who, uint32_t a, int size, uint32_t value, uint32_t pc, int64_t cycle);
+    void _traceSoundAccess(char kind, uint32_t a, int size, uint32_t value);
+public:
     
     uint32_t _readRegBE(const uint8_t* buf, uint32_t off, int size);
     void _writeRegBE(uint8_t* buf, uint32_t off, uint32_t value, int size);
