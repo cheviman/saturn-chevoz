@@ -1,9 +1,9 @@
 /**
  *    Name:         ui_debug.cpp
  *    Description:  The "Debugger" panel (ui_debug.h).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      26-12-2026
- *    Modified:     26-12-2026
+ *    Modified:     01-01-2027 (0.1.1: it follows what the MCP does inside a frame, #92), 26-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_debug.h"
@@ -49,11 +49,13 @@ namespace saturn::app
 		state.answer = std::make_shared<DebugSnapshot>();
 		state.askedHeld = core.heldInFrame();
 		state.askedFrame = core.frameCount();
-		state.asked = core.call([action, value, out = state.answer, processor = (debug::Processor)state.processor,
+		state.answer->calls = core.callsServed();     // stands if the call never runs: the game was closed
+		state.asked = core.call([&core, action, value, out = state.answer, processor = (debug::Processor)state.processor,
 			at = hexOf(state.memoryAt), watched = std::string(state.watchValue), nth = std::strtoull(state.stopAt, nullptr, 10), elf = std::string(state.elf),
 			symbols = state.shown.symbols](debug::Session& session)
 		{
 			out->symbols = symbols;
+			out->calls = core.callsServed();
 			try
 			{
 				switch(action)
@@ -118,10 +120,22 @@ namespace saturn::app
 			state.asked.get();
 			state.shown = std::move(*state.answer);
 		}
-		catch(const std::exception& e) { state.shown = DebugSnapshot(); state.shown.error = e.what(); }
+		catch(const std::exception& e)
+		{
+			const uint64_t calls = state.answer->calls;     // a read that failed isn't asked again until something else is
+			state.shown = DebugSnapshot();
+			state.shown.calls = calls;
+			state.shown.error = e.what();
+		}
 		state.shown.frame = state.askedFrame;
 		state.have = true;
 		return true;
+	}
+
+	bool debugMoved(const CoreThread& core, const DebugPanelState& state)
+	{
+		return !state.have || state.askedFrame != core.frameCount() || state.askedHeld != core.heldInFrame()
+			|| state.shown.calls != core.callsServed();
 	}
 
 	void drawDebugPanel(DebugPanelState& state, CoreThread* core, ImFont* mono, float k, bool* open)
@@ -141,7 +155,7 @@ namespace saturn::app
 		}
 		const bool paused = core->paused();
 		// Paused or stopped, the panel reads again when the machine moved.
-		if(paused && (!state.have || state.askedFrame != core->frameCount() || state.askedHeld != core->heldInFrame()))
+		if(paused && debugMoved(*core, state))
 			askDebug(*core, state, DebugAction::Read);
 
 		static const char* const NAMES[debug::PROCESSORS] = { "master", "slave", "m68k", "scu-dsp" };

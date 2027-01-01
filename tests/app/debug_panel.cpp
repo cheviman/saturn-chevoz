@@ -2,9 +2,9 @@
  *    Name:         debug_panel.cpp
  *    Description:  The "Debugger" panel (ui_debug.h, #92) on a running CoreThread: each action asked of the machine
  *                  and what the panel then shows, with the panel drawn on ImGui's null backends around them.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      26-12-2026
- *    Modified:     26-12-2026
+ *    Modified:     01-01-2027 (0.1.1: what another face does inside a frame is followed, #92), 26-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_debug.h"
@@ -20,6 +20,7 @@
 #include <thread>
 
 using namespace saturn::app;
+namespace debug = saturn::debug;
 namespace fs = std::filesystem;
 
 // The boot ROM's size, and where its program starts and its stack (SH7604 manual, table 4.4: PC and SP at power-on).
@@ -104,6 +105,28 @@ int main(int argc, char** argv)
 	expect(does(DebugAction::StepInstruction) && panel.shown.registers[0][16] == CODE_AT + 2 && panel.shown.stop.find("step") == 0,
 		"one instruction: " + panel.shown.stop);
 	expect(does(DebugAction::StepLine) && panel.shown.held && panel.shown.stop.find("line") == 0, "one line: " + panel.shown.stop);
+	// Another face (the MCP hands CoreThread::call its closures too) steps and writes inside the same frame: the panel
+	// follows with nobody asking it to.
+	{
+		draw(&core);
+		expect(!panel.asked.valid() && !debugMoved(core, panel), "control: with nothing asked, the panel doesn't read again");
+		uint64_t before = 0, after = 0;
+		core.call([&](debug::Session& session)
+		{
+			before = debug::readRegisters(debug::Cpu::Master).pc;
+			session.step(debug::Processor::Master);
+			after = debug::readRegisters(debug::Cpu::Master).pc;
+		}).get();
+		const int64_t frame = core.frameCount();
+		draw(&core);
+		expect(answered() && after != before && panel.shown.registers[0][16] == after && core.frameCount() == frame,
+			"another face's step, in the same frame, is shown: " + panel.shown.stop);
+		core.call([](debug::Session&) { debug::writeRegister(debug::Processor::Master, 3, 0x12345678); }).get();
+		draw(&core);
+		expect(answered() && panel.shown.registers[0][3] == 0x12345678, "and a register it writes");
+		draw(&core);
+		expect(!panel.asked.valid(), "control: the panel's own read isn't taken for another's");
+	}
 	std::strcpy(panel.memoryAt, "00000100");
 	expect(does(DebugAction::Read) && panel.shown.memory.size() == DEBUG_MEMORY_BYTES && panel.shown.memory[1] == 0x09 && panel.shown.memory[2] == 0xAF,
 		"the memory at the address: " + panel.shown.error);
