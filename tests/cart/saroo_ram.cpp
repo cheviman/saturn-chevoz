@@ -4,15 +4,16 @@
  *                  figures its FPGA's sources give (the line of 8 bytes, 9 clocks and one more a word, the refresh of
  *                  10 clocks each 782) and the chosen point the SCU takes the data at (22 clocks); and through the bus,
  *                  the console's words (cheviman/saturn-fullset#29) with the SCU's external wait off and on, and the ID
- *                  in CS1, which the FPGA never holds. Its control is the source with RAM_4M_SAROO's holdsWait left
+ *                  in CS1, which the FPGA never holds; and what a saved state carries. Its control is the source with RAM_4M_SAROO's holdsWait left
  *                  empty: then no read is late and the rows with the external wait off give the right data.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      01-01-2027
- *    Modified:     01-01-2027
+ *    Modified:     01-01-2027 (0.2.0: a saved state)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
 #include "cart/cart.h"
+#include "machine/state_io.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -128,6 +129,29 @@ int main()
 		r.now = at(0);
 		check("the ID without the external wait", r.bus->readLong(ID_LONG), ID_LONG_VALUE);
 		check("the word after the ID", r.bus->readLong(LAST_SIZE), LAST_HELD);
+	}
+
+	// A saved state carries the line held and the word given (cart_state.cpp): loaded into a cartridge just put in, a
+	// read of that line during a refresh is still a hit, and a late read still takes that word. Its control is the
+	// state without the line, which makes the first read a late miss.
+	{
+		Rig a;
+		a.bus->writeLong(ASR0, ASR0_WAIT_OFF);
+		a.bus->readLong(HEAP_WORD);
+		saturn::StateIo saved;
+		a.cart.serialize(saved);
+		Rig b;
+		saturn::StateIo loaded(saved.data);
+		b.cart.serialize(loaded);
+		b.bus->writeLong(ASR0, ASR0_WAIT_OFF);
+		b.now = at(0);
+		check("after a load, the line held", b.bus->readLong(HEAP_WORD), HEAP_VALUE);
+		Rig c;
+		saturn::StateIo again(saved.data);
+		c.cart.serialize(again);
+		c.bus->writeLong(ASR0, ASR0_WAIT_OFF);
+		c.now = at(0);
+		check("after a load, the word given", c.bus->readLong(LAST_SIZE), LAST_HELD);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);
