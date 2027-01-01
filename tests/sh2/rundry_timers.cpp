@@ -10,9 +10,9 @@
  *                  `cycles` equal to the time run and the FRC that time gives (before #84 one cycle short at
  *                  each step a dry jump stopped on); an idle CPU, which already charged its step, is the control.
  *                  #374: ticks owed by a shortened prescaler are made before a dry run goes by a match.
- *    Version:      0.3.0
+ *    Version:      0.4.0
  *    Created:      22-11-2026
- *    Modified:     01-01-2027 (0.3.0, #374), 28-11-2026
+ *    Modified:     01-01-2027 (0.4.0, #392; 0.3.0, #374), 28-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
@@ -118,6 +118,13 @@ constexpr uint16_t WTCSR_OVF = 0x80;
 
 // FRT tick period: TCR CKS=0 (internal clock), f/8.
 constexpr uint32_t FRT_PERIOD = 8;
+// WTCSR_WT: watchdog mode (WT/IT at 1).
+constexpr uint16_t WTCSR_WT = 0x40;
+// WTCSR at reset: the reserved bits 4-3 read 1 (12.2.2).
+constexpr uint8_t WTCSR_RESET = 0x18;
+// RSTCSR_R is the read address for RSTCSR; its bit 7 is WOVF, the overflow in watchdog mode.
+constexpr uint32_t RSTCSR_R = 0xFFFFFE83;
+constexpr uint8_t RSTCSR_WOVF = 0x80;
 // WDT tick period: WTCSR CKS=0, /2.
 constexpr uint32_t WDT_PERIOD = 2;
 
@@ -420,6 +427,26 @@ int main()
 		cpu.step();
 		check((cpu.readByte(FTCSR) & FTCSR_OCFA) != 0, "prescaler shortened: the match of the ticks owed (OCFA)",
 			"frc=" + std::to_string(frc(cpu)) + " ftcsr=" + std::to_string(cpu.readByte(FTCSR)));
+	}
+
+	// 9. watchdog mode with RSTE at 0, its value after reset (#392): the overflow resets WTCNT and WTCSR inside the WDT and
+	// not the chip (12.4.5, p. 331). TME is 0 from there, so the count stays at 0.
+	{
+		FlatBus& bus = freshBus();
+		saturn::Sh2 cpu(bus, "master");
+		cpu.reset();
+		cpu.cycles = 0;
+
+		fillNops(bus);
+		cpu.writeWord(WTCSR_W, 0x5A00 | 0xFF);
+		cpu.writeWord(WTCSR_W, 0xA500 | WTCSR_WT | WTCSR_TME);
+		for(uint32_t i = 0; i < 64 * WDT_PERIOD; i++) cpu.step();
+		check((cpu.readByte(RSTCSR_R) & RSTCSR_WOVF) != 0, "watchdog, RSTE 0: the overflow (WOVF)",
+			"rstcsr=" + std::to_string(cpu.readByte(RSTCSR_R)));
+		check(cpu.readByte(WTCSR_R) == WTCSR_RESET, "watchdog, RSTE 0: WTCSR as after a reset",
+			"wtcsr=" + std::to_string(cpu.readByte(WTCSR_R)) + " expected " + std::to_string(WTCSR_RESET));
+		check(cpu.readByte(WTCNT_R) == 0, "watchdog, RSTE 0: the count stopped at 0 (WTCNT)",
+			"wtcnt=" + std::to_string(cpu.readByte(WTCNT_R)) + " expected 0");
 	}
 
 	if(g_fail)

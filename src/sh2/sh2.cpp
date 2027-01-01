@@ -1123,7 +1123,7 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 		if(total < w.period){ w.remainder = total; return; }
 		w.remainder = total & (w.period - 1);
 		uint32_t steps = total >> w.shift;
-		while(steps-- > 0) this->_wdtIncrement();
+		while(steps-- > 0 && w.active) this->_wdtIncrement();   // the watchdog's overflow stops it with ticks still to go (#392)
 	}
 
 	// One WTCNT tick: increments and, if it overflowed from H'FF to H'00, acts according to the mode.
@@ -1169,6 +1169,7 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 			b[0x81] = 0x00;   // WTCNT
 			b[0x80] = 0x18;   // WTCSR (the reserved bits 4-3 read 1 again)
 			this->wdt.remainder = 0;
+			this->_wdtRecalc();   // TME is 0 now: the count stops (12.4.5, #392)
 			return;
 		}
 		// RSTE=1: a reset of the chip is raised inside the chip at the very moment
