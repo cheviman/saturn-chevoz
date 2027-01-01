@@ -1,9 +1,9 @@
 # Name:         conformance_known.txt
 # Description:  The conformance cases the high-level CD block fails (#208), each with its item of spec/cdblock/native.md
 #               (section#number). cd_conformance passes when its failures are exactly these: a fix takes its lines out.
-# Version:      0.3.0
+# Version:      0.3.1
 # Created:      26-12-2026
-# Modified:     31-12-2026 (0.3.0: #208, five the corrected cases show), 31-12-2026 (0.2.2: #380, what would settle the FIFO's depth), 27-12-2026 (0.2.1: #365, a setting behind a setting), 27-12-2026 (0.2.0: #180, the 25 cases the block now passes; why each one left stays)
+# Modified:     01-01-2027 (0.3.1: #208, fs-read-file has its item), 31-12-2026 (0.3.0: #208, five the corrected cases show), 31-12-2026 (0.2.2: #380, what would settle the FIFO's depth), 27-12-2026 (0.2.1: #365, a setting behind a setting), 27-12-2026 (0.2.0: #180, the 25 cases the block now passes; why each one left stays)
 # Author:       Sebastian Toyos
 
 # 01's CR2 is 0001H in the specification (the firmware of the board's model). The console's own CD block answers
@@ -42,5 +42,5 @@ play-repeat-7f-keeps-the-count play#16
 fs-abort-idle files#16
 fs-read-directory-0-reads-nothing files#16
 # EFLS comes before the drive's pause is reported, so the answer right after it still says busy (files.md); the
-# native reports the pause by then. //? native.md has no item of its own for it: its timing's is the closest.
-fs-read-file files#16
+# native reports the pause by then.
+fs-read-file files#17

@@ -1,9 +1,9 @@
 <!--
 	Name:         native.md
 	Description:  Where the native's high-level CD block differs from the firmware, for the implementation side (#180)
-	Version:      0.1.2
+	Version:      0.1.3
 	Created:      05-12-2026
-	Modified:     26-12-2026 (0.1.2: the items the native no longer differs in; 0.1.1: the items the conformance suite found, #208)
+	Modified:     01-01-2027 (0.1.3: files 17; the conformance disc's limits, #208), 26-12-2026 (0.1.2: the items the native no longer differs in; 0.1.1: the items the conformance suite found, #208)
 	Author:       Sebastian Toyos
 -->
 # Where the native's CD block differs from the firmware
@@ -440,6 +440,10 @@ does instead, the evidence.
     the native sets EFLS in the same command for 0x70 ID 0 and 0x75 (~3898, ~3998) and runs directory work
     once per drive tick (`cdTick` ~2675). [measured firmware]
 
+17. The end of Read File against the drive's pause. Firmware: EFLS comes before the drive's pause is reported,
+    so the answer right after it still says busy. Native: the report says pause by then. [measured]
+    [native, `cd_conformance` `fs-read-file`]
+
 Agreements checked (no item): the 12-byte record layout and its big-endian sources; 0x72's answer layout,
 count 0 / first ID 0 for an empty directory; reject with no table; 0x73 one/all, reject outside the window or
 on an empty window, wait while a transfer is open; 0x74 filter mode 0x41 with the record's file number, range
@@ -676,3 +680,18 @@ longword access does, and how long it takes. Line numbers are of
   The firmware takes commands about 433 ms after reset on the bench, 26 NTSC fields, a few
   percent more on a console; a command written earlier gets no answer and the response registers
   hold 0 until the signature. The same within a field. [measured]
+
+## The conformance disc's limits
+
+`sdk/tests/cd_conformance` (cheviman/saturn-fullset) runs the same cases from an SH-2 program. Two of them fail
+there and pass in `cd_conformance`, for what the program takes between two accesses. Neither is a difference of
+the native's, and their expected values stay.
+
+- `connect-behind-a-reset-keeps-both-esel`: the program prints its time line over SCI between the first ESEL and
+  the clear, about 1.27 million SH-2 cycles (47 ms). The second ESEL, some 1,100 cycles after the first, has
+  risen by then and the clear takes both. The case without its `about` line passes on the disc.
+- `send-replaced-command-does-not-run`: the program writes the second command's CR4 176 SH-2 cycles (about 131
+  of the block's) after the first's. The replacement window ends at about 52 and from about 77 both commands
+  run (interface.md 2), so both do: the runner's loop is what stands between them.
+
+The disc prints the case's times and doesn't judge them.
