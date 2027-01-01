@@ -23,9 +23,9 @@
  *                  past the cache, rings the doorbell at uneven moments, waits in a DT loop of its own and reads what
  *                  the slave made. Controls: most of the slave's
  *                  instructions are saved, and without its catching up before a doorbell the two runs differ.
- *    Version:      0.4.0
+ *    Version:      0.4.1
  *    Created:      26-12-2026
- *    Modified:     30-12-2026 (0.4.0: #388, the slave's turns while the master makes no access), 28-12-2026 (0.3.0: #372, the turns a waiting slave is spared; 0.2.0: #378, an interrupt's delay; the slave on after the master's first frame)
+ *    Modified:     01-01-2027 (0.4.1: FRC read through peekByte, #374), 30-12-2026 (0.4.0: #388, the slave's turns while the master makes no access), 28-12-2026 (0.3.0: #372, the turns a waiting slave is spared; 0.2.0: #378, an interrupt's delay; the slave on after the master's first frame)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -206,11 +206,19 @@ namespace
 				? (static_cast<double>(taken[s].last - taken[s].first) * ACCESSES / TAKEN - FRAME_STATES) / ACCESSES : 0;
 	}
 
+	// FRC as a debugger reads it: the register bank's count is brought to date only when somebody looks (#374).
+	uint32_t frcOf(const Sh2& c)
+	{
+		uint8_t temp = 0;
+		const uint32_t high = c.peekByte(0xFFFFFE12, temp);
+		return (high << 8) | c.peekByte(0xFFFFFE13, temp);
+	}
+
 	// ---------- An interrupt's delay (#378) ----------
 	// The FRT and its interrupt (SH7604 manual, sections 11 and 5): the match clears the count, so the count in the
 	// handler is the time since the match, in ticks of 8 cycles.
 	constexpr uint32_t TIER = 0xFFFFFE10, FTCSR = 0xFFFFFE11, OCRA = 0xFFFFFE14, IPRB = 0xFFFFFE60, VCRC = 0xFFFFFE66;
-	constexpr int TIER_OCIAE = 0x09, FTCSR_CCLRA = 0x01, FRT_LEVEL = 0x0F00, FRC_AT = 0x12;
+	constexpr int TIER_OCIAE = 0x09, FTCSR_CCLRA = 0x01, FRT_LEVEL = 0x0F00;
 	constexpr int TICK_CYCLES = 8, MATCH_TICKS = 150;
 	constexpr uint32_t MATCH_VECTOR = 0x41;
 	// The accesses between a match and the handler's second instruction, in cycles, the bus's own (system_bus.cpp's
@@ -232,7 +240,7 @@ namespace
 	void onHandler(Sh2& c, uint32_t addr, uint32_t, bool write, uint32_t)
 	{
 		if(c.slave || write || addr != FTCSR || !taking) return;
-		const int ticks = (c.internalRegs[FRC_AT] << 8) | c.internalRegs[FRC_AT + 1];
+		const int ticks = frcOf(c);
 		matches++;
 		longest = std::max(longest, ticks * TICK_CYCLES);
 	}
@@ -458,7 +466,7 @@ namespace
 			for(int c = 0; c < 2; c++)
 			{
 				s.r[c] = both[c]->r; s.pc[c] = both[c]->pc; s.cycles[c] = both[c]->cycles;
-				s.frc[c] = static_cast<uint32_t>((both[c]->internalRegs[FRC_AT] << 8) | both[c]->internalRegs[FRC_AT + 1]);
+				s.frc[c] = frcOf(*both[c]);
 			}
 			s.made = bus.readLong(HIGH_S); s.seen = bus.readLong(HIGH_M);
 			s.state = hashOf(saveState());

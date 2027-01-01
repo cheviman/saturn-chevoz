@@ -9,9 +9,10 @@
  *                  #84: a CPU asleep, run as headless.cpp's stepsBlock runs it over three FRC turns, ends with
  *                  `cycles` equal to the time run and the FRC that time gives (before #84 one cycle short at
  *                  each step a dry jump stopped on); an idle CPU, which already charged its step, is the control.
- *    Version:      0.2.0
+ *                  #374: ticks owed by a shortened prescaler are made before a dry run goes by a match.
+ *    Version:      0.3.0
  *    Created:      22-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     01-01-2027 (0.3.0, #374), 28-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
@@ -104,6 +105,11 @@ constexpr uint8_t TOCR_OCRS = 0x10;
 
 // TCR_CKS_EXT: external clock source. FTCI is not wired on the Saturn, so the FRT stops.
 constexpr uint8_t TCR_CKS_EXT = 0x03;
+
+// TCR_CKS_128: internal clock, f/128.
+constexpr uint8_t TCR_CKS_128 = 0x02;
+// FTCSR bit 3: OCFA.
+constexpr uint8_t FTCSR_OCFA = 0x08;
 
 // WTCSR_TME: timer enable, the WDT counts.
 constexpr uint16_t WTCSR_TME = 0x20;
@@ -394,6 +400,26 @@ int main()
 			"frc=" + std::to_string(frc(cpu)) + " expected " + std::to_string(spent / FRT_PERIOD));
 		check(cpu.idle, "idle control: no interrupt woke it",
 			"idle=" + std::to_string(cpu.idle));
+	}
+
+	// 8. a shorter prescaler over a longer one's cycles (#374): 100 cycles of a /128 tick, then /8, are 12 ticks owed,
+	// past OCRA's 10. The dry run after the write must not go by the match.
+	{
+		FlatBus& bus = freshBus();
+		saturn::Sh2 cpu(bus, "master");
+		cpu.reset();
+		cpu.cycles = 0;
+
+		fillNops(bus);
+		cpu.writeByte(TCR, TCR_CKS_128);
+		setOcr(cpu, false, 10);
+		setFrc(cpu, 0);
+		cpu.runDry(100);
+		cpu.writeByte(TCR, 0);
+		cpu.runDry(DRY_MAX / 1000);
+		cpu.step();
+		check((cpu.readByte(FTCSR) & FTCSR_OCFA) != 0, "prescaler shortened: the match of the ticks owed (OCFA)",
+			"frc=" + std::to_string(frc(cpu)) + " ftcsr=" + std::to_string(cpu.readByte(FTCSR)));
 	}
 
 	if(g_fail)

@@ -30,6 +30,8 @@ namespace saturn
 	void Sh2::serialize(StateIo& s)
 	{
 		s.tag("sh2");
+		_timersSync();
+		if(s.loading) timersLeft = timersSpan = 0;
 		s.io(bcr1);
 		s.io(r);
 		s.io(pc);

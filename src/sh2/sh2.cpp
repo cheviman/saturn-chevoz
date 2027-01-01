@@ -747,6 +747,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 	// after a power-on reset.
 	void Sh2::_resetInternalReg()
 	{
+		this->timersLeft = this->timersSpan = 0;
 		auto& b = this->internalRegs;
 		b.fill(0);
 		// --- SCI ---
@@ -842,6 +843,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 // ---- from fix_c.cpp.txt ----
 void Sh2::inputCapture()
 	{
+		this->_timersSync();
 		auto& b = this->internalRegs;
 		this->_ftcsrSet(0x80);                 // ICF (Input Capture Flag)
 		b[0x18] = b[0x12]; b[0x19] = b[0x13];  // FICR = copy of the current FRC
@@ -897,6 +899,110 @@ void Sh2::inputCapture()
 		f.remainder = total & (f.period - 1);
 		uint32_t steps = total >> f.shift;
 		while(steps-- > 0) this->_frtIncrement();
+	}
+
+	// The three on-chip timers' cycles kept in one count (timersLeft, of the timersSpan they had when it was worked out) until
+	// something can come of them: between two events a tick only moves FRC, WTCNT or RTCNT, and whoever reads or writes a register
+	// has them brought to date first.
+	SH2_STEP_INLINE void Sh2::_timersRun(uint32_t cycles)
+	{
+		if(cycles < this->timersLeft){ this->timersLeft -= cycles; return; }
+		this->_timersEvent(cycles);
+	}
+
+	// The cycles that reach the event, through each timer's own ticks.
+	void Sh2::_timersEvent(uint32_t cycles)
+	{
+		this->_timersSync();
+		this->_frtRun(cycles);
+		this->_wdtRun(cycles);
+		this->_rtcRun(cycles);
+		this->_timersPlan();
+	}
+
+	// The cycles counted since the last time go to the timers. None of them has an event in them.
+	void Sh2::_timersSync()
+	{
+		const uint32_t owed = this->timersSpan - this->timersLeft;
+		if(owed == 0) return;
+		this->timersSpan = this->timersLeft;
+		if(this->frt.active)
+		{
+			auto& b = this->internalRegs;
+			const uint32_t total = this->frt.remainder + owed;
+			const uint32_t frc = ((b[FRT_FRCH] << 8) | b[FRT_FRCL]) + (total >> this->frt.shift);
+			this->frt.remainder = total & (this->frt.period - 1);
+			b[FRT_FRCH] = static_cast<uint8_t>(frc >> 8); b[FRT_FRCL] = static_cast<uint8_t>(frc);
+		}
+		if(this->wdt.active)
+		{
+			const uint32_t total = this->wdt.remainder + owed;
+			this->wdt.remainder = total & (this->wdt.period - 1);
+			this->internalRegs[0x81] = static_cast<uint8_t>(this->internalRegs[0x81] + (total >> this->wdt.shift));
+		}
+		this->_rtcRun(owed);
+	}
+
+	// How many cycles until the timers' next event, it included: what timersLeft starts at. The counters are up to date.
+	void Sh2::_timersPlan()
+	{
+		uint32_t k = TIMERS_NO_EVENT;
+
+		// FRT: the FRC goes up by 1 every `period` cycles. It does something observable when it reaches
+		// OCRA, OCRB or 0 (overflow -> OVF, and it may interrupt). The closest one is taken.
+		const auto& f = this->frt;
+		if(f.active)
+		{
+			auto& b = this->internalRegs;
+			const uint16_t frc = ((b[0x12] << 8) | b[0x13]) & 0xFFFF;
+			// Distance in ticks. A 0 means "it is already there", i.e. it goes all the way
+			// around (65536) before matching again. 32 bits and not 16: 65536 does not fit in a
+			// uint16_t, and as 0 it made `ticks - 1` wrap and lifted the cap (sh2.js's numbers keep
+			// 65536). //ok, 22-11-2026 (#37)
+			auto dist = [frc](uint32_t obj) -> uint32_t { uint32_t d = (obj - frc) & 0xFFFF; return d == 0 ? 0x10000 : d; };
+			const uint32_t ticks = std::min({dist(f.ocra), dist(f.ocrb), dist(0)});
+			// Cycles until THAT tick: what is left to complete the tick in progress, plus the
+			// whole periods of the ticks that follow. 1 is subtracted to stay on the cycle
+			// BEFORE: step() does the tick.
+			const uint32_t until = (f.period - f.remainder) + (uint32_t)(ticks - 1) * f.period - 1;
+			if(until < k) k = until;
+			// A shorter prescaler written over a longer one's cycles leaves whole ticks owed, which the sum above can't take:
+			// the next step makes them, one by one.
+			if(f.remainder >= f.period) k = 0;
+		}
+
+		// WDT: same, but its counter is 8 bits and the only event is the overflow
+		// (H'FF -> H'00), which depending on the mode interrupts (interval) or resets the chip
+		// (watchdog). With TME off it does not count and there is nothing to wait for.
+		const auto& w = this->wdt;
+		if(w.active)
+		{
+			const uint8_t cnt = this->internalRegs[0x81] & 0xFF;
+			// The ones left to wrap around to 0: 256 with WTCNT at 0, which a uint8_t made 0, the
+			// same slip as the FRT's dist above. //ok, 22-11-2026 (#37)
+			const uint32_t ticks = 0x100 - cnt;
+			const uint32_t until = (w.period - w.remainder) + (uint32_t)(ticks - 1) * w.period - 1;
+			if(until < k) k = until;
+			if(w.remainder >= w.period) k = 0;   // the FRT's case
+		}
+
+		// The BSC's refresh timer (#77): its event is RTCNT matching RTCOR. Only a match that changes something
+		// stops the jump: one that sets CMF, or one with CMIE on, which asks for the interrupt again. With CMF
+		// already set and CMIE off, as the BIOS leaves the master, a match only takes RTCNT back to 0, which
+		// _rtcAdvance works out for the whole jump; capping there would end every jump within 216 cycles.
+		const auto& t = this->rtc;
+		if(t.active)
+		{
+			const auto& b = this->internalRegs;
+			if(!(b[RTCSR_BYTE] & RTCSR_CMF) || (b[RTCSR_BYTE] & RTCSR_CMIE))
+			{
+				uint32_t ticks = (b[RTCOR_BYTE] - b[RTCNT_BYTE]) & (RTC_TURN - 1);
+				if(ticks == 0) ticks = RTC_TURN;
+				const uint32_t until = (t.period - t.remainder) + (ticks - 1) * t.period - 1;
+				if(until < k) k = until;
+			}
+		}
+		this->timersLeft = this->timersSpan = k + 1;
 	}
 
 	// The hardware raises one of FTCSR's flags. One that was 0 has not been read as 1 yet, whatever was read before.
@@ -2594,6 +2700,7 @@ void Sh2::_sciRecalc()
 // ---- from fix_e.cpp.txt ----
 uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 	{
+		this->_timersSync();
 		const uint32_t off = (addr & 0x1FF);
 		// The SCI and the FRT are 8-bit modules (#120): a word or a longword read of theirs is taken as its bytes read
 		// in order, the upper first, which is the order 11.3 (p. 304) asks a program for FRC's two halves.
@@ -2704,6 +2811,7 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 	if(part == PART_DATA_ARRAY) return static_cast<uint8_t>(this->_arrayRead(addr & CACHE_ARRAY_MASK, 1));
 	if(part == PART_ADDRESS_ARRAY) return static_cast<uint8_t>(this->_addressArrayRead(addr, 1));
 	const uint32_t off = addr & 0x1FF;
+	const_cast<Sh2*>(this)->_timersSync();   // the counts brought to now, which changes nothing a program sees
 	const auto& b = this->internalRegs;
 	// A long register's byte at its offset, big-endian.
 	auto byteOf = [off](uint32_t v) -> uint8_t { return static_cast<uint8_t>(v >> (8 * (3 - (off & 3)))); };
@@ -2760,6 +2868,8 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 // ---------- On-chip peripherals: write ----------
 	void Sh2::writeInternal(uint32_t addr, uint32_t value, uint32_t size)
 	{
+		this->_timersSync();
+		this->timersLeft = this->timersSpan = 0;   // the write may move the next event
 		const uint32_t off = (addr & 0x1FF);
 		// A word or a longword written to the SCI or the FRT is its bytes written in order, the upper first, as its
 		// read (readInternal, the same //?). So FRC's word goes through TEMP as its two byte writes, and FTCSR's
@@ -3553,7 +3663,7 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 	//    it has to keep counting even if below we exit through sleeping.
 	// 2) Running it first, the interrupt it raises is handled in this same
 	//    step() and not in the next one.
-	this->_frtRun(1);
+	this->_timersRun(1);
 	// The WDT goes next to the FRT for the same two reasons. It is another on-chip module,
 	// so it does not stop in SLEEP either: all on-chip peripherals keep running in sleep
 	// mode, with no exception, and the interval mode's ITI
@@ -3561,9 +3671,7 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 	// which is something else: there everything does stop, but to enter standby the hardware
 	// requires TME=0 (the chip cannot enter standby with the TME bit still set to
 	// 1), so the WDT is already stopped by TME before entering.
-	this->_wdtRun(1);
 	// The BSC's refresh timer (#77) is one more on-chip module, and its CMI can wake the CPU as well.
-	this->_rtcRun(1);
 	// The SCI's character that ended by now, so its interrupt is asked at its own cycle (#138) and not when the
 	// program next reads SSR. The receiver's samples (#348) are in the same figure: one comparison for both, against
 	// INT64_MAX with nothing going out or coming in.
@@ -3594,7 +3702,7 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 			this->_serveNmi();
 		// Serve the pending interrupt with the HIGHEST level above IMASK, and within a level the first in table 5.4's
 		// default priority (IrqSource's order; 5.2.5, p. 86: equal levels keep that default order).
-		else if(!held && this->irqPending.size() > 0)
+		else if(!held && this->irqLevelMax > static_cast<int32_t>((this->sr >> 4) & 0xF))
 		{
 			const uint32_t imask = (this->sr >> 4) & 0xF;
 			int best = -1; uint32_t bestLevel = imask;
@@ -3675,9 +3783,7 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 		const uint32_t cost = (uint32_t)(this->cycles - frame.cyclesStart);
 		if(cost > 1)
 		{
-			this->_frtRun(cost - 1);
-			this->_wdtRun(cost - 1);
-			this->_rtcRun(cost - 1);
+			this->_timersRun(cost - 1);
 		}
 		// The fetch's address error is exception handling, at the handler it lands on; the step runs no instruction.
 		if(k){ k->exception(this->pc, cost - k->stepGiven); k->idled(pcBefore, cost); }
@@ -3721,9 +3827,7 @@ SH2_STEP_INLINE void Sh2::_stepEnd(const StepFrame& frame, uint16_t op)
 	//? One cycle before the instruction and the rest after it: where inside the instruction the
 	//? real timers tick is not measured.
 	const uint32_t cost = (uint32_t)(this->cycles - frame.cyclesStart);
-	this->_frtRun(cost - 1);
-	this->_wdtRun(cost - 1);
-	this->_rtcRun(cost - 1);
+	this->_timersRun(cost - 1);
 	// The counters (#229, #292): the step's cycles, less what its exception or its slot already took, are the
 	// instruction's.
 	if(Sh2Counters* k = counters[this->slave]) k->ran(frame.pcBefore, cost);
@@ -3834,57 +3938,8 @@ int32_t Sh2::_dryCap(int32_t cyclesMax)
 	if(this->irqLevelMax > ((int32_t)((this->sr >> 4) & 0xF))) return 0;
 
 	uint32_t k = cyclesMax;
-
-	// FRT: the FRC goes up by 1 every `period` cycles. It does something observable when it reaches
-	// OCRA, OCRB or 0 (overflow -> OVF, and it may interrupt). The closest one is taken.
-	const auto& f = this->frt;
-	if(f.active)
-	{
-		auto& b = this->internalRegs;
-		const uint16_t frc = ((b[0x12] << 8) | b[0x13]) & 0xFFFF;
-		// Distance in ticks. A 0 means "it is already there", i.e. it goes all the way
-		// around (65536) before matching again. 32 bits and not 16: 65536 does not fit in a
-		// uint16_t, and as 0 it made `ticks - 1` wrap and lifted the cap (sh2.js's numbers keep
-		// 65536). //ok, 22-11-2026 (#37)
-		auto dist = [frc](uint32_t obj) -> uint32_t { uint32_t d = (obj - frc) & 0xFFFF; return d == 0 ? 0x10000 : d; };
-		const uint32_t ticks = std::min({dist(f.ocra), dist(f.ocrb), dist(0)});
-		// Cycles until THAT tick: what is left to complete the tick in progress, plus the
-		// whole periods of the ticks that follow. 1 is subtracted to stay on the cycle
-		// BEFORE: step() does the tick.
-		const uint32_t until = (f.period - f.remainder) + (uint32_t)(ticks - 1) * f.period - 1;
-		if(until < k) k = until;
-	}
-
-	// WDT: same, but its counter is 8 bits and the only event is the overflow
-	// (H'FF -> H'00), which depending on the mode interrupts (interval) or resets the chip
-	// (watchdog). With TME off it does not count and there is nothing to wait for.
-	const auto& w = this->wdt;
-	if(w.active)
-	{
-		const uint8_t cnt = this->internalRegs[0x81] & 0xFF;
-		// The ones left to wrap around to 0: 256 with WTCNT at 0, which a uint8_t made 0, the
-		// same slip as the FRT's dist above. //ok, 22-11-2026 (#37)
-		const uint32_t ticks = 0x100 - cnt;
-		const uint32_t until = (w.period - w.remainder) + (uint32_t)(ticks - 1) * w.period - 1;
-		if(until < k) k = until;
-	}
-
-	// The BSC's refresh timer (#77): its event is RTCNT matching RTCOR. Only a match that changes something
-	// stops the jump: one that sets CMF, or one with CMIE on, which asks for the interrupt again. With CMF
-	// already set and CMIE off, as the BIOS leaves the master, a match only takes RTCNT back to 0, which
-	// _rtcAdvance works out for the whole jump; capping there would end every jump within 216 cycles.
-	const auto& t = this->rtc;
-	if(t.active)
-	{
-		const auto& b = this->internalRegs;
-		if(!(b[RTCSR_BYTE] & RTCSR_CMF) || (b[RTCSR_BYTE] & RTCSR_CMIE))
-		{
-			uint32_t ticks = (b[RTCOR_BYTE] - b[RTCNT_BYTE]) & (RTC_TURN - 1);
-			if(ticks == 0) ticks = RTC_TURN;
-			const uint32_t until = (t.period - t.remainder) + (ticks - 1) * t.period - 1;
-			if(until < k) k = until;
-		}
-	}
+	if(this->timersLeft == 0) this->_timersPlan();
+	if(this->timersLeft - 1 < k) k = this->timersLeft - 1;
 
 	// SCI (#31): the end of a character raises TDRE or TEND, which a loop polling SSR is waiting for,
 	// so it is an event like the timers' and the jump stops on the cycle before it. Without the cap the
@@ -3915,9 +3970,7 @@ void Sh2::_dryPass(uint32_t k)
 	// The timers advance anyway (they keep counting in SLEEP: the built-in peripheral
 	// modules remain active even during sleep mode). With the cap above, none of them
 	// reaches a tick with consequences inside this block.
-	this->_frtRun(k);
-	this->_wdtRun(k);
-	this->_rtcRun(k);
+	this->_timersRun(k);
 	this->cycles += k;
 	if(Sh2Counters* counters_ = counters[this->slave]) counters_->idled(this->pc, k);   // #229, #292
 }
