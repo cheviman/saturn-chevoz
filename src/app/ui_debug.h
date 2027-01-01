@@ -4,9 +4,9 @@
  *                  registers, the code around the PC and the last PCs run, breakpoints and watchpoints, and memory, all debug::Session's on the window's machine
  *                  (CoreThread::call). What the panel shows is a copy taken on the core's thread; the interface never
  *                  waits for it.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      26-12-2026
- *    Modified:     26-12-2026
+ *    Modified:     01-01-2027 (0.1.1: it follows what the MCP does inside a frame, #92), 26-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -29,6 +29,7 @@ namespace saturn::app
 	struct DebugSnapshot
 	{
 		int64_t frame = 0;
+		uint64_t calls = 0;         // CoreThread::callsServed() at the read
 		bool held = false;          // inside a frame
 		std::string stop;           // how the last run or step ended
 		std::vector<uint64_t> registers[debug::PROCESSORS];     // debug::registerLayout's order; empty: not there
@@ -70,6 +71,9 @@ namespace saturn::app
 	bool askDebug(CoreThread& core, DebugPanelState& state, DebugAction action, uint32_t value = 0);
 	// Takes the answer that is ready; true when it did.
 	bool takeDebug(DebugPanelState& state);
+	// Whether the machine may have moved since the panel's last read: another frame, a stop inside one, or something
+	// another face asked of the debugger (a step, a register or a byte written over the MCP).
+	bool debugMoved(const CoreThread& core, const DebugPanelState& state);
 	// The panel's window, closed by `*open`. `core` is null with no game running.
 	void drawDebugPanel(DebugPanelState& state, CoreThread* core, ImFont* mono, float k, bool* open);
 }

@@ -3,9 +3,9 @@
  *    Description:  The machine on its own thread for chevoz's window (#88): it runs frames paced by the audio,
  *                  has each one composed on the composing thread (#162) and the newest handed to the interface,
  *                  which draws it on the GPU.
- *    Version:      0.3.7
+ *    Version:      0.3.8
  *    Created:      29-11-2026
- *    Modified:     31-12-2026 (0.3.7: #383, frames drawn by the GPU), 26-12-2026 (0.3.6: --sci-port, #348; 0.3.5: the run's input recorded and replayed, #261), 21-12-2026 (0.3.4: the video viewers' read, VideoView, between two frames, #262),
+ *    Modified:     01-01-2027 (0.3.8: callsServed, #92), 31-12-2026 (0.3.7: #383, frames drawn by the GPU), 26-12-2026 (0.3.6: --sci-port, #348; 0.3.5: the run's input recorded and replayed, #261), 21-12-2026 (0.3.4: the video viewers' read, VideoView, between two frames, #262),
  *                  16-12-2026 (0.3.3: PadBytes carries the kind and the 3D pad's and wheel's axes, #260)
  *    Author:       Sebastian Toyos
  */
@@ -241,6 +241,9 @@ namespace app
 		// holds one, with the frame in hand composed. The future gives what the closure threw. Calling attaches the
 		// debugger; it goes with detachDebugger or the run. With none attached the frames run as without it.
 		std::future<void> call(std::function<void(debug::Session&)> ask);
+		// The closures of call() served so far; inside one, it counts itself. A panel that keeps the count of its last
+		// read knows when another face (the MCP) has asked something since, which may have moved the machine (#92).
+		uint64_t callsServed() const { return served.load(); }
 		void detachDebugger();
 		// The alerts (#8, debug/event_watch.h) for the next start's run, which is then watched from its first frame by
 		// a debugger attached for that; `watch` outlives the run. Null: none, and nothing is attached for it.
@@ -294,6 +297,7 @@ namespace app
 		std::filesystem::path startFolder;   // startPaused()'s `within`, for the next start()
 		std::string startFailure;
 		bool serving = false;       // the core thread's: a closure of call() is being served
+		std::atomic<uint64_t> served{0};    // callsServed()
 		// The frame loop's, from one frame to the next.
 		struct Loop
 		{

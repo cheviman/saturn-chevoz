@@ -2,10 +2,11 @@
  *    Name:         bench.cpp
  *    Description:  A game's frames on the GPU's composer beside the processor's (#383): each compared frame is the input the
  *                  composing thread was handed, drawn by both, dot by dot, and timed in pairs with the order turned round
- *                  each time. In one run of the emulator, on every GPU this computer lends.
- *    Version:      0.1.0
+ *                  each time. In one run of the emulator, on every GPU this computer lends. With --drawn-by, a whole run
+ *                  drawn by one of the two instead, for its time and the state it ends in.
+ *    Version:      0.2.0
  *    Created:      31-12-2026
- *    Modified:     31-12-2026
+ *    Modified:     01-01-2027 (0.2.0: --drawn-by, --from and --state: a run's time and end state by who draws)
  *    Author:       Sebastian Toyos
  */
 #include "compare.h"
@@ -25,6 +26,16 @@
 #include <iterator>
 #include <map>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <sys/resource.h>
+#endif
+
 namespace
 {
 	using namespace saturn;
@@ -33,6 +44,26 @@ namespace
 	double millisecondsSince(Clock::time_point from)
 	{
 		return std::chrono::duration<double, std::milli>(Clock::now() - from).count();
+	}
+	// The processor time of every thread of this program so far, in milliseconds.
+	double processMilliseconds()
+	{
+#ifdef _WIN32
+		FILETIME created, ended, kernel, user;
+		GetProcessTimes(GetCurrentProcess(), &created, &ended, &kernel, &user);
+		const auto hundredsOfNs = [](const FILETIME& t) { return (static_cast<uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+		return static_cast<double>(hundredsOfNs(kernel) + hundredsOfNs(user)) / 1e4;
+#else
+		rusage used{};
+		getrusage(RUSAGE_SELF, &used);
+		return static_cast<double>(used.ru_utime.tv_sec + used.ru_stime.tv_sec) * 1e3 +
+			static_cast<double>(used.ru_utime.tv_usec + used.ru_stime.tv_usec) / 1e3;
+#endif
+	}
+	std::vector<uint8_t> readAll(const std::filesystem::path& path)
+	{
+		std::ifstream in(path, std::ios::binary);
+		return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 	}
 	double median(std::vector<double> values)
 	{
@@ -116,12 +147,71 @@ namespace
 		std::vector<Result> results;
 		size_t turn = 0;
 	};
+
+	// Draws the frames for the machine, as the window's drawer does (app/core_thread.cpp): the processor composes only the
+	// ones it refuses, and the last one when the machine is given its buffers back.
+	class OnGpu : public vdp2_worker::FrameDrawer
+	{
+	public:
+		explicit OnGpu(gpu_test::Gpu& on) : gpu(on) {}
+
+		bool draw(Vdp2& vdp2, Vdp1& vdp1, int64_t) override
+		{
+			bool displayOff = false;
+			std::string why;
+			std::shared_ptr<vdp2_gpu::Picture> next = gpu.composer.draw(vdp2, vdp1, displayOff, why);
+			if(!next) { refused[why]++; return false; }
+			shown = std::move(next);   // held until the next one, as a window does
+			drawn++;
+			return true;
+		}
+
+		size_t drawn = 0;
+		std::map<std::string, size_t> refused;
+
+	private:
+		gpu_test::Gpu& gpu;
+		std::shared_ptr<vdp2_gpu::Picture> shown;
+	};
+
+	// Every frame composed, by the GPU or (null) by the processor: the run's time, and its end state in a file.
+	bool runDrawnBy(OnGpu* onGpu, int frames, const std::vector<InputStep>& steps, const std::string& stateFile)
+	{
+		std::string error;
+		machine::setFrameDrawer(onGpu);
+		const double processorFrom = processMilliseconds();
+		const Clock::time_point from = Clock::now();
+		bool good = true;
+		for(int f = 0; f < frames && good; f++)
+		{
+			for(const InputStep& step : steps) if(step.frame == f) applyInputStep(machine::bus, step);
+			machine::runFrame();
+			good = machine::composeFrameApart([](const Vdp2&, int64_t, bool) {}, error);
+		}
+		good = good && machine::finishFrames(error);
+		const double wallMs = millisecondsSince(from), processorMs = processMilliseconds() - processorFrom;
+		if(!good) std::printf("%s\n", error.c_str());
+		std::printf("drawn by the %s: %d frames, %.3f ms a frame, %.3f ms of processor", onGpu ? "GPU" : "processor", frames,
+			wallMs / frames, processorMs / frames);
+		if(onGpu) std::printf("; %zu drawn there", onGpu->drawn);
+		std::printf("\n");
+		if(onGpu) for(const auto& reason : onGpu->refused) std::printf("  %zu frames left to the processor: %s\n", reason.second, reason.first.c_str());
+		if(!stateFile.empty())
+		{
+			const std::vector<uint8_t> state = machine::saveState();
+			std::ofstream out(std::filesystem::u8path(stateFile), std::ios::binary);
+			out.write(reinterpret_cast<const char*>(state.data()), static_cast<std::streamsize>(state.size()));
+			good = good && out.good();
+		}
+		machine::setFrameDrawer(nullptr);
+		return good && (!onGpu || onGpu->drawn > 0);
+	}
 }
 
 int main(int argc, char** argv)
 {
 	std::vector<std::string> plain;
-	std::string input, backends, shaders;
+	std::string input, backends, shaders, drawnBy, fromState, toState;
 	int every = 60;
 	for(int k = 1; k < argc; k++)
 	{
@@ -131,28 +221,41 @@ int main(int argc, char** argv)
 		else if(arg == "--every" && more) every = std::max(1, std::atoi(argv[++k]));
 		else if(arg == "--backends" && more) backends = argv[++k];
 		else if(arg == "--shaders" && more) shaders = argv[++k];
+		else if(arg == "--drawn-by" && more) drawnBy = argv[++k];
+		else if(arg == "--from" && more) fromState = argv[++k];
+		else if(arg == "--state" && more) toState = argv[++k];
 		else plain.push_back(arg);
 	}
-	if(plain.size() != 3)
+	if(plain.size() != 3 || (!drawnBy.empty() && drawnBy != "gpu" && drawnBy != "processor"))
 	{
 		std::printf("bench_vdp2_gpu <disc> <frames> <BIOS> [--every 60] [--input steps.json] [--backends direct3d12,vulkan,metal,warp]\n"
-			"  [--shaders folder]: exit 0 with every compared frame the same on every GPU, 1 with one that isn't, 77 with no GPU\n");
+			"  [--shaders folder] [--from state]: exit 0 with every compared frame the same on every GPU, 1 with one that isn't, 77 with no GPU\n"
+			"--drawn-by processor|gpu [--state file]: every frame drawn by that one (the first GPU), the run's time, and its end state\n");
 		return 2;
 	}
 	const int frames = std::atoi(plain[1].c_str());
-	std::vector<std::unique_ptr<gpu_test::Gpu>> gpus = gpu_test::openGpus(backends, shaders);
-	if(gpus.empty()) return gpu_test::EXIT_NO_GPU;
+	std::vector<std::unique_ptr<gpu_test::Gpu>> gpus;
+	if(drawnBy != "processor") gpus = gpu_test::openGpus(backends, shaders);
+	if(gpus.empty() && drawnBy != "processor") return gpu_test::EXIT_NO_GPU;
 	try
 	{
 		std::vector<InputStep> steps;
 		if(!input.empty()) steps = readInputSteps(input, frames);
 		const std::filesystem::path biosPath = std::filesystem::u8path(plain[2]);
-		std::ifstream in(biosPath, std::ios::binary);
-		const std::vector<uint8_t> bios((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		const std::vector<uint8_t> bios = readAll(biosPath);
 		if(bios.empty()) { std::printf("no BIOS at %s\n", plain[2].c_str()); return 2; }
 		machine::build();
 		machine::applyBios(biosPath.filename().u8string(), bios.data(), bios.size());
-		const std::unique_ptr<CdReader> reader = machine::loadDiscFromCue(std::filesystem::u8path(plain[0]));
+		machine::reader = machine::loadDiscFromCue(std::filesystem::u8path(plain[0]));   // the machine's own: a state names its disc
+		if(!fromState.empty()) machine::loadState(readAll(std::filesystem::u8path(fromState)));
+		if(!drawnBy.empty())
+		{
+			std::unique_ptr<OnGpu> onGpu;
+			if(drawnBy == "gpu") onGpu = std::make_unique<OnGpu>(*gpus[0]);
+			const bool good = runDrawnBy(onGpu.get(), frames, steps, toState);
+			machine::powerOff();
+			return good ? 0 : gpu_test::EXIT_DIFFERS;
+		}
 
 		Comparer comparer(gpus);
 		machine::setFrameDrawer(&comparer);
@@ -170,7 +273,7 @@ int main(int argc, char** argv)
 		}
 		machine::setFrameDrawer(nullptr);
 		const bool good = comparer.report();
-		machine::powerOff();   // the disc goes with this block: the machine first
+		machine::powerOff();
 		return good ? 0 : gpu_test::EXIT_DIFFERS;
 	}
 	catch(const std::exception& e)

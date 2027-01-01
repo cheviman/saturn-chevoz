@@ -1338,7 +1338,8 @@ if(CHEVOZ_WINDOW)
 		endif()
 	endforeach()
 	set_tests_properties(${VDP2_GPU_TESTS} PROPERTIES SKIP_RETURN_CODE 77)
-	# And a game's frames, with both composers' times: run by hand (bench_vdp2_gpu <disc> <frames> <BIOS>).
+	# And a game's frames, with both composers' times, or a whole run drawn by one of them (--drawn-by), with its time and its
+	# end state: run by hand (bench_vdp2_gpu <disc> <frames> <BIOS>).
 	add_executable(bench_vdp2_gpu tests/vdp2_gpu/bench.cpp tests/vdp2_gpu/compare.cpp src/headless/frame_io.cpp)
 	target_link_libraries(bench_vdp2_gpu PRIVATE chevoz_vdp2_gpu)
 

@@ -2,9 +2,9 @@
  *    Name:         core_thread.cpp
  *    Description:  The machine on its own thread for chevoz's window (#88): audio-led pacing, the frame handed over
  *                  composed, the pad applied before each frame.
- *    Version:      0.3.8
+ *    Version:      0.3.9
  *    Created:      29-11-2026
- *    Modified:     31-12-2026 (0.3.8: #383, frames drawn by the GPU), 27-12-2026 (0.3.7: paths taken as UTF-8, #356; the lead is not read from the first sound after a start, a pause or a load, #143), 27-12-2026 (0.3.6: a question is answered once the held frame is up to date, #92), 26-12-2026 (0.3.5: --sci-port, #348; 0.3.4: the run's input recorded and replayed, #261), 21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
+ *    Modified:     01-01-2027 (0.3.9: callsServed, #92), 31-12-2026 (0.3.8: #383, frames drawn by the GPU), 27-12-2026 (0.3.7: paths taken as UTF-8, #356; the lead is not read from the first sound after a start, a pause or a load, #143), 27-12-2026 (0.3.6: a question is answered once the held frame is up to date, #92), 26-12-2026 (0.3.5: --sci-port, #348; 0.3.4: the run's input recorded and replayed, #261), 21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
  *                  16-12-2026 (0.3.2: the port's kind and axes, not only the pad's bytes, #260)
  *    Author:       Sebastian Toyos
  */
@@ -238,6 +238,7 @@ namespace app
 			{
 				attachDebugger();
 				serving = true;
+				served++;
 				ask(debugger->session);
 			}
 			catch(...) { failed = std::current_exception(); }
