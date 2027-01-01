@@ -296,10 +296,11 @@ int main(int argc, char** argv)
 		}
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar|netlink] [--backup <file>] [--cart-backup <file>] [--cart-flash <file>] [--backup-keep] [--comms-link <port>] [--modem-line <port>] [--modem-call <port>] [--modem-rate <bit/s>] [--modem-lag <ms>] [--unformatted] [--full-names] [--sci-in <file> | --sci-port master:<port>[,slave:<port>] | --sci-link listen:<port>|connect:<port>] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--heaps <file> --heaps-elf <elf> [--heaps-video on]] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--dsp-ring-notices] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode|saroo] [--drive-disc <disc>] [--record <file>] [--replay <file>] [--log]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--events-sound[=FIRST-LAST]] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar|netlink] [--backup <file>] [--cart-backup <file>] [--cart-flash <file>] [--backup-keep] [--comms-link <port>] [--modem-line <port>] [--modem-call <port>] [--modem-rate <bit/s>] [--modem-lag <ms>] [--unformatted] [--full-names] [--sci-in <file> | --sci-port master:<port>[,slave:<port>] | --sci-link listen:<port>|connect:<port>] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--heaps <file> --heaps-elf <elf> [--heaps-video on]] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--dsp-ring-notices] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode|saroo] [--drive-disc <disc>] [--record <file>] [--replay <file>] [--log]" << std::endl;
 			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--files <folder>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>] [--alerts] [--annotate <url> ...]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#7); the files a client names are inside --files, or the current folder when it holds a CMakeLists.txt (#357)" << std::endl;
 			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (cheviman/saturn-fullset#688)" << std::endl;
 			std::cerr << "       " << argv[0] << " --se-live [<pipe name or socket path> | default] --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--frames <n>] [--frame-hashes <file>] [--paused] [--max-speed] [--log] [--alerts] [--annotate <url> ...]: serve Saturn Explorer's live protocol (v25, its release v1.4) for its client to attach to, on \\\\.\\pipe\\SaturnExplorer (Windows) or /tmp/saturn_explorer.sock by default; frames at the machine's rate unless --max-speed; --frames ends after that many and says the hashes; --frame-hashes writes --frame-hashes' line with the state's hash after it (#34)" << std::endl;
+			std::cerr << "  --events-sound[=FIRST-LAST]: inside --events' frames, one \"ev s<r|w><bytes> a= v= by= pc= c= mc=\" line too for each read and write of sound RAM (05A00000H-05A7FFFFH) by an SH-2 or the SCU, and each write of the 68000's there; by= master, slave, scu-dma, scu-dsp or 68k, c= its own cycles, mc= the master's; FIRST-LAST, offsets in hex, keeps those bytes only; the program sees the same machine with or without it (#353)" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #21)" << std::endl;
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#33)" << std::endl;
 			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#33)" << std::endl;
@@ -355,6 +356,20 @@ int main(int argc, char** argv)
 		for(int i = 4; i < argc; i++)
 			if(std::sscanf(argv[i], "--events=%d-%d", &eventFrom, &eventTo) == 2) break;
 			else eventFrom = eventTo = -1;
+		// --events-sound (#353): sound RAM's accesses among those lines; FIRST-LAST, in hex, only those offsets
+		bool eventSound = false;
+		uint32_t soundFirst = 0, soundLast = 0x7FFFF;
+		for(int i = 4; i < argc; i++)
+		{
+			const std::string a = argv[i];
+			if(a.rfind("--events-sound", 0) != 0) continue;
+			eventSound = true;
+			if(a.size() > 14 && std::sscanf(argv[i], "--events-sound=%x-%x", &soundFirst, &soundLast) != 2)
+			{
+				std::cerr << "HEADLESS: " << a << " is not --events-sound=FIRST-LAST, two offsets of sound RAM in hex" << std::endl;
+				return 2;
+			}
+		}
 		const int dumpFrame = argc > 5 && argv[5][0] != '-' ? std::atoi(argv[5]) : -1;
 		// --png <file> (#35): after the last frame, the frame as sdk/tests/frame.mjs writes it
 		std::string pngPath;
@@ -1180,6 +1195,9 @@ int main(int argc, char** argv)
 		for(int f = static_cast<int>(framesEmulated); f < maxFrames && sciOut.lineFrame() < 0 && !alertStop; f++)
 		{
 			bus.traceEvents = cpu->traceEvents = f >= eventFrom && f <= eventTo;
+			bus.traceSoundFirst = soundFirst;
+			bus.traceSoundLast = soundLast;
+			bus.traceSoundRam(eventSound && bus.traceEvents);
 			recorder.before(bus);
 			for(const InputStep& step : inputSteps)
 				if(step.frame == f)

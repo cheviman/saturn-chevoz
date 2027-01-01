@@ -6810,7 +6810,8 @@ void SystemBus::_buildPages()
 	set(0x00180000, 0x00200000, this->backupRam.data(), 0xFFFF, false);  // Backup RAM
 	set(0x00200000, 0x00300000, this->wramLow.data(),  0xFFFFF, false);  // WRAM Low
 	// Sound RAM. Read-only while it is watched (#328): the write goes past the fast path, to _watchedWrite.
-	set(0x05A00000, 0x05B00000, this->soundRam.data(), 0x7FFFF, this->ringWatch != nullptr || this->writeRecord != nullptr);
+	// Empty while its accesses are traced (#353): they go to _mmioRead and _mmioWrite.
+	if(!this->soundTrace) set(0x05A00000, 0x05B00000, this->soundRam.data(), 0x7FFFF, this->ringWatch != nullptr || this->writeRecord != nullptr);
 	const bool recorded = this->writeRecord != nullptr;   // #321: their writes go to _watchedWrite
 	set(0x05C00000, 0x05C80000, this->vdp1Vram.data(), 0x7FFFF, recorded);  // VDP1 VRAM
 	set(0x05C80000, 0x05D00000, this->vdp1Fb.data(),   0x3FFFF, false);  // VDP1 framebuffer
@@ -7312,17 +7313,21 @@ void SystemBus::_watchedWrite(uint32_t a, uint32_t value, int size)
 	else if(a >= 0x05E00000 && a < 0x05E80000) memory = WriteRecord::VDP2_VRAM;
 	else if(a >= 0x05F00000 && a < 0x05F80000) memory = WriteRecord::CRAM;
 	else return;
+	// Sound RAM's by itself: its pages are empty while its accesses are traced (#353).
+	const bool sound = memory == WriteRecord::SOUND_RAM;
 	const Page& e = this->pages[a >> 16];
+	uint8_t* const mem = sound ? this->soundRam.data() : e.buf;
+	const uint32_t mask = sound ? 0x7FFFF : e.mask;
 	RingWatch::Writer by;
 	by.who = this->initiator;
 	this->_writerNow(by.level, by.pc, by.ret);
 	for(int i = 0; i < size; i++)
 	{
-		const uint32_t o = (a + i) & e.mask;
+		const uint32_t o = (a + i) & mask;
 		const uint8_t byte = (value >> (8 * (size - 1 - i))) & 0xFF;
-		e.buf[o] = byte;
+		mem[o] = byte;
 		const bool mirrored = e.cram && this->cramMirror;
-		if(mirrored) e.buf[o ^ 0x800] = byte;
+		if(mirrored) mem[o ^ 0x800] = byte;
 		if(this->writeRecord)
 		{
 			this->writeRecord->wrote(memory, o, by);
@@ -7485,6 +7490,13 @@ void SystemBus::writeLong(uint32_t addr, uint32_t value)
 // the SCU DMA): the master is the one compared against htmlsaturn.
 uint32_t SystemBus::_mmioRead(uint32_t a, int size)
 {
+	if(this->soundTrace && a >= 0x05A00000 && a < 0x05B00000)
+	{
+		uint32_t s = 0;
+		for(int i = 0; i < size; i++) s = (s << 8) | this->soundRam[(a + i) & 0x7FFFF];
+		this->_traceSoundAccess('r', a, size, s);
+		return s;
+	}
 	const uint32_t v = this->_mmioReadDevice(a, size);
 	if(this->traceEvents) this->_traceMmio('r', a, size, v);
 	return v;
@@ -7492,6 +7504,12 @@ uint32_t SystemBus::_mmioRead(uint32_t a, int size)
 
 void SystemBus::_mmioWrite(uint32_t a, uint32_t value, int size)
 {
+	if(this->soundTrace && a >= 0x05A00000 && a < 0x05B00000)
+	{
+		this->_watchedWrite(a, value, size);   // the bytes, and who to the ring's watch and the write record
+		this->_traceSoundAccess('w', a, size, value);
+		return;
+	}
 	this->_mmioWriteDevice(a, value, size);
 	if(alertHook) this->_alertRegisterWrite(a, size);
 	if(this->traceEvents) this->_traceMmio('w', a, size, value);
@@ -7503,6 +7521,51 @@ void SystemBus::_traceMmio(char kind, uint32_t a, int size, uint32_t value)
 	std::snprintf(line, sizeof line, "ev %c%d a=%08x v=%08x m=%08x mc=%lld", kind, size, a, value,
 		this->cpuMaster ? this->cpuMaster->pc : 0u, this->cpuMaster ? static_cast<long long>(this->cpuMaster->cycles) : 0LL);
 	std::cout << line << '\n';
+}
+
+void SystemBus::traceSoundRam(bool on)
+{
+	if(on == this->soundTrace) return;
+	this->soundTrace = on;
+	this->_buildPages();
+}
+
+// A line of --events-sound (#353): mc is the master's cycles, as in the other lines, the clock the two sides are set
+// side by side on; c the cycles of whoever made the access, each on its own counter (the SH-2's, the 68000's). The
+// 68000 runs after the SH-2s' segment, so its lines carry the mc of the segment's end, a sample's length at most.
+void SystemBus::_traceSound(char kind, const char* who, uint32_t a, int size, uint32_t value, uint32_t pc, int64_t cycle)
+{
+	if(!this->traceEvents) return;
+	const uint32_t at = a & 0x7FFFF;
+	if(at > this->traceSoundLast || at + size - 1 < this->traceSoundFirst) return;
+	char line[128];
+	std::snprintf(line, sizeof line, "ev s%c%d a=%08x v=%0*x by=%s pc=%08x c=%lld mc=%lld", kind, size, a, size * 2,
+		size < 4 ? value & ((1u << (8 * size)) - 1) : value, who, pc, static_cast<long long>(cycle),
+		this->cpuMaster ? static_cast<long long>(this->cpuMaster->cycles) : 0LL);
+	std::cout << line << '\n';
+}
+
+void SystemBus::_traceSoundAccess(char kind, uint32_t a, int size, uint32_t value)
+{
+	const char* who = "none";   // nobody in the machine: the debugger
+	const Sh2* cpu = nullptr;
+	switch(this->initiator)
+	{
+		case Initiator::MASTER: who = "master"; cpu = this->cpuMaster; break;
+		case Initiator::SLAVE: who = "slave"; cpu = this->cpuSlave; break;
+		case Initiator::SCU_DMA: who = "scu-dma"; break;
+		case Initiator::SCU_DSP: who = "scu-dsp"; break;
+		default: break;
+	}
+	uint8_t level;
+	uint32_t pc = 0, ret = 0;
+	if(cpu) this->_writerNow(level, pc, ret);
+	this->_traceSound(kind, who, a, size, value, pc, cpu ? cpu->cycles : 0);
+}
+
+void SystemBus::traceSound68k(uint32_t at, uint32_t value, int size, uint32_t pc, int64_t cycle)
+{
+	this->_traceSound('w', "68k", 0x05A00000 + at, size, value, pc, cycle);
 }
 
 // A read of the VDP2's registers, a word at a time (#141): a long word is the two words it covers and a byte is its
