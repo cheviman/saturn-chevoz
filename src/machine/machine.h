@@ -60,6 +60,7 @@ namespace machine
 	// ram-1m and ram-4m (cheviman/saturn-fullset#388): the two RAM carts, by their bytes as Janus's dram_cart_size_get gives them, so a
 	// program's cartridge heap can be run on any disc; their maps and IDs are cart.cpp's too. ram-4m costs what the SAROO's
 	// costs on the console, the one measured (#189, system_bus.cpp's CART_RAM_4M_WAITS).
+	// ram-4m-saroo (#228): ram-4m with the SAROO's WAIT, which is late for some reads with CS0's external wait off.
 	// ar (#295): the Action Replay, its two AT29C010A flash chips, its Comms Link and its 4 MB of DRAM.
 	struct CartOption { const char* name; int type; };
 	const CartOption CART_OPTIONS[] = {
@@ -70,6 +71,7 @@ namespace machine
 		{ "backup-32m", Cartridge::BACKUP_4M },
 		{ "ram-1m", Cartridge::RAM_1M },
 		{ "ram-4m", Cartridge::RAM_4M },
+		{ "ram-4m-saroo", Cartridge::RAM_4M_SAROO },
 		{ "ar", Cartridge::ACTION_REPLAY },
 		{ "netlink", Cartridge::NETLINK },
 	};

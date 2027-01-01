@@ -1100,6 +1100,11 @@ add_test(NAME scu_interrupts COMMAND test_scu_interrupts)
 add_executable(test_scu_abus tests/scu/abus.cpp)
 target_link_libraries(test_scu_abus PRIVATE chevoz_core)
 add_test(NAME scu_abus COMMAND test_scu_abus)
+# The SAROO's 4 MB RAM cartridge (--cart ram-4m-saroo, #228): which of its reads are late, by arithmetic on its FPGA's
+# figures. Its control is RAM_4M_SAROO with no holdsWait.
+add_executable(test_cart_saroo_ram tests/cart/saroo_ram.cpp)
+target_link_libraries(test_cart_saroo_ram PRIVATE chevoz_core)
+add_test(NAME cart_saroo_ram COMMAND test_cart_saroo_ram)
 add_executable(test_scu_timers tests/scu/timers.cpp)
 target_link_libraries(test_scu_timers PRIVATE chevoz_core)
 add_test(NAME scu_timers COMMAND test_scu_timers)

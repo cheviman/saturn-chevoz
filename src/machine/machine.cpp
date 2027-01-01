@@ -540,8 +540,10 @@ namespace machine
 		cpuSlave->sciLine = slaveSciLine;
 		if(cart)
 		{
-			if(cart->type == Cartridge::RAM_1M || cart->type == Cartridge::RAM_4M || cart->type == Cartridge::ACTION_REPLAY)
+			if(cart->type == Cartridge::RAM_1M || cart->type == Cartridge::RAM_4M || cart->type == Cartridge::RAM_4M_SAROO ||
+				cart->type == Cartridge::ACTION_REPLAY)
 				std::fill(cart->buf.begin(), cart->buf.end(), 0);
+			cart->saroo.reset();
 			cart->powerOn();   // the Action Replay's flash leaves its modes, keeps its array (#295)
 			bus.putCartridge(cart.get());
 		}

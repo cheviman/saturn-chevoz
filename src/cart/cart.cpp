@@ -1,9 +1,9 @@
 /**
  *    Name:         cart.cpp
  *    Description:  Ported from htmlsaturn (comments kept); the Action Replay's flash and Comms Link (#295) are chevoz's.
- *    Version:      0.6.0
+ *    Version:      0.7.0
  *    Created:      17-11-2026
- *    Modified:     31-12-2026 (0.6.0: a cartridge that holds WAIT, #228), 27-12-2026 (#355: 0.5.0: the NetLink), 26-12-2026 (0.4.0: the flash's image, #316, and the Comms Link's PC side, #317), 21-12-2026 (0.3.0: the Action Replay, #295), 29-11-2026
+ *    Modified:     01-01-2027 (0.7.0: the SAROO's 4 MB RAM cartridge, #228), 31-12-2026 (0.6.0: a cartridge that holds WAIT, #228), 27-12-2026 (#355: 0.5.0: the NetLink), 26-12-2026 (0.4.0: the flash's image, #316, and the Comms Link's PC side, #317), 21-12-2026 (0.3.0: the Action Replay, #295), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -40,7 +40,7 @@ namespace saturn
 {
 
 // ==== chunk cart_00 ====
-const CartSpec CART_SPECS[10] =
+const CartSpec CART_SPECS[11] =
 {
 	// --- No cartridge ---
 	// Yabause: the Dummy handlers return 0xFF/0xFFFF/0xFFFFFFFF and cartid=0xFF.
@@ -79,7 +79,11 @@ const CartSpec CART_SPECS[10] =
 	// Yabause sets cartid=0xFF with the comment "I have no idea what the real
 	// id is", and Mednafen (rom.c) simply registers no ID handler: so
 	// the ID stays at open bus. Both sources agree on 0xFF.
-	{ "ROM cart 2 MB (16 Mbit)", 0xFF, CART_CTG_UNMEASURED, 0x200000, "rom", 0 }
+	{ "ROM cart 2 MB (16 Mbit)", 0xFF, CART_CTG_UNMEASURED, 0x200000, "rom", 0 },
+
+	// --- The 4 MB RAM cartridge as a SAROO serves it (#228): ID 5CH and 4 MB, answered by its FPGA (SSMaster.v:490-494
+	// at v0.9), late for some reads (saroo_ram.h).
+	{ "RAM cart 4 MB, SAROO (holds WAIT)", 0x5C, CART_CTG_UNMEASURED, 0x400000, "dram", 0 }
 };
 
 Cartridge::Cartridge(int type)
@@ -115,6 +119,15 @@ Cartridge::Cartridge(int type)
 	// The Action Replay's two flash chips (#295), and the Comms Link with nothing on its other end.
 	if(type == Cartridge::ACTION_REPLAY) this->flash.resize(AR_FLASH_CHIPS);
 	if(type == Cartridge::NETLINK) this->netlink = std::make_unique<NetLink>();
+	// The SAROO's 4 MB (#228): CS0's reads may be late. Its CS1, the ID, comes straight from the FPGA's logic with no
+	// WAIT (SSMaster.v:490-494 at v0.9).
+	if(type == Cartridge::RAM_4M_SAROO)
+		this->holdsWait = [this](uint32_t a)
+		{
+			if(a >= CART_CS1_START) return false;
+			const At29c010aTime time = this->_now();
+			return this->saroo.late(a - CART_CS0_START, time.now, time.hz);
+		};
 	this->linkInput = 0;
 	this->linkOutput = 0;
 	this->linkByteReady = false;
@@ -217,13 +230,18 @@ uint32_t Cartridge::readWait(uint32_t addr, int size, bool externalWait)
 {
 	const uint32_t first = addr & ~1u;
 	uint32_t value = 0;
+	// A long is read whole and then handed out by cycles: the ID at CS1's end answers a long that no two words give.
+	const uint32_t whole = size == 4 ? this->_read(first, 4) : this->_read(first, 2);
 	for(int done = 0; done < size; done += 2)
 	{
 		const uint32_t at = first + static_cast<uint32_t>(done);
-		const uint16_t data = static_cast<uint16_t>(this->_read(at, 2));
+		const uint16_t data = static_cast<uint16_t>(size == 4 && done == 0 ? whole >> 16 : whole);
 		const bool held = this->holdsWait(at);
-		if(externalWait || !held) this->heldData = data;
-		value = (value << 16) | this->heldData;
+		// The SAROO's CS1 isn't its SDRAM: never late, and its output register for CS0 stays as it was
+		// (cachebus.v:53-111 at v0.9).
+		const bool aside = this->type == Cartridge::RAM_4M_SAROO && at >= CART_CS1_START;
+		if((externalWait || !held) && !aside) this->heldData = data;
+		value = (value << 16) | (aside ? data : this->heldData);
 	}
 	if(size == 1) return (addr & 1) ? (value & 0xFF) : (value >> 8);
 	return value;
@@ -451,7 +469,8 @@ uint32_t Cartridge::_offsetDram(uint32_t a) const
 	if(a < 0x02400000 || a >= 0x02800000) return 0xFFFFFFFF;
 
 	// 4 MB: 4 contiguous MB, no holes.
-	if(this->type == Cartridge::RAM_4M || this->type == Cartridge::ACTION_REPLAY) return a & 0x3FFFFF;
+	if(this->type == Cartridge::RAM_4M || this->type == Cartridge::RAM_4M_SAROO || this->type == Cartridge::ACTION_REPLAY)
+		return a & 0x3FFFFF;
 
 	// 1 MB: bit21 picks the 512 KB half; bits 19 and 20 are not decoded
 	// (hence the mirrors). Equivalent to Mednafen's ExtRAM_Mask = 0x27FFFE,
@@ -681,7 +700,7 @@ int Cartridge::typeForSerial(const std::string& serial)
 // Readable name of a type (for the UI and the logs).
 const char* Cartridge::nameOfType(int type)
 {
-	if(type < 0 || type >= 10) {
+	if(type < 0 || type >= 11) {
 		static thread_local char buf[64];
 		snprintf(buf, sizeof(buf), "unknown (%d)", type);
 		return buf;
@@ -692,7 +711,7 @@ const char* Cartridge::nameOfType(int type)
 // ID returned by a type, without having to instantiate it.
 uint8_t Cartridge::idOfType(int type)
 {
-	if(type < 0 || type >= 10) return 0xFF;
+	if(type < 0 || type >= 11) return 0xFF;
 	return CART_SPECS[type].id;
 }
 

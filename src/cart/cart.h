@@ -1,9 +1,9 @@
 /**
  *    Name:         cart.h
  *    Description:  Sega Saturn A-bus cartridge emulation (DRAM, Backup RAM, ROM); a line-for-line port of htmlsaturn's cart.js.
- *    Version:      0.6.0
+ *    Version:      0.7.0
  *    Created:      16-11-2026
- *    Modified:     31-12-2026 (0.6.0: a cartridge that holds WAIT, #228), 27-12-2026 (#355: 0.5.0: the NetLink), 26-12-2026 (0.4.0: the flash's image, #316, and the Comms Link's PC side, #317), 21-12-2026 (0.3.0: the Action Replay, #295), 23-11-2026
+ *    Modified:     01-01-2027 (0.7.0: the SAROO's 4 MB RAM cartridge, #228), 31-12-2026 (0.6.0: a cartridge that holds WAIT, #228), 27-12-2026 (#355: 0.5.0: the NetLink), 26-12-2026 (0.4.0: the flash's image, #316, and the Comms Link's PC side, #317), 21-12-2026 (0.3.0: the Action Replay, #295), 23-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -19,6 +19,7 @@
 
 #include "cart/at29c010a.h"
 #include "cart/netlink.h"
+#include "cart/saroo_ram.h"
 
 namespace saturn {
 
@@ -119,7 +120,7 @@ struct CartSpec {
 };
 
 // The table is defined in cart.cpp to allow for string literals and static initialization.
-extern const CartSpec CART_SPECS[10];
+extern const CartSpec CART_SPECS[11];
 
 class Cartridge
 {
@@ -138,6 +139,8 @@ public:
     static constexpr int RAM_4M      = 7;   // CART_DRAM32MBIT
     static constexpr int NETLINK     = 8;   // CART_NETLINK (#355)
     static constexpr int ROM_16M     = 9;   // CART_ROM16MBIT
+    // Not one of Yabause's: the 4 MB RAM cartridge as a SAROO serves it, which holds WAIT (#228, saroo_ram.h).
+    static constexpr int RAM_4M_SAROO = 10;
 
     // type: one of the constants above. Without an argument -> no cartridge.
     //ok, 16-07-2026
@@ -181,10 +184,10 @@ public:
     //   WAIT (#228)
     // ==================================================================
 
-    // Whether the cartridge holds the A-bus's WAIT low on the 16-bit read cycle at this address, asked once for each
-    // cycle, in order: a longword is two. The timing is the holder's. Empty in every cartridge the machine makes: only
-    // a test sets it, before putCartridge. With it set no page is given, so that every read passes here.
-    //? Which reads a SAROO holds, and for how long, is its FPGA's (tpunix/SAROO FPGA/cachebus.v): cheviman/saroo-clone#3.
+    // Whether the cartridge's data is late on the 16-bit read cycle at this address: it holds the A-bus's WAIT low past
+    // where the SCU takes the data when it doesn't listen. Asked once for each cycle, in order: a longword is two. The
+    // timing is the holder's. Set by RAM_4M_SAROO (saroo_ram.h) and by a test, before putCartridge; empty in every
+    // other cartridge. With it set no page is given, so that every read passes here.
     std::function<bool(uint32_t)> holdsWait;
     // A read of a cartridge with holdsWait, under the SCU's external wait of its space (scu/abus.h). With it effective
     // the SCU waits and the read gets the data; without it the SCU takes what is on the data lines meanwhile.
@@ -264,6 +267,8 @@ public:
     // The last half-word this cartridge gave a read (#228): what stays on the data lines while it holds WAIT.
     //? 0 before the first read: not measured.
     uint16_t heldData = 0;
+    // RAM_4M_SAROO's line and timing (#228); unused by the others.
+    SarooRam saroo;
 
     // ==================================================================
     //   Action Replay (#295)

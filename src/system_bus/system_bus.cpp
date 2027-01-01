@@ -6987,7 +6987,8 @@ void SystemBus::_buildWaits()
 	};
 	for(const WaitArea& a : WAIT_AREAS) charge(a);
 	// The slot's: putCartridge builds the pages again, and this table with them.
-	if(this->cart && this->cart->type == Cartridge::RAM_4M) charge(CART_RAM_4M_WAITS);
+	if(this->cart && (this->cart->type == Cartridge::RAM_4M || this->cart->type == Cartridge::RAM_4M_SAROO))
+		charge(CART_RAM_4M_WAITS);
 	for(uint32_t p = (VDP2_VRAM_SINCE >> 16); p <= ((VDP2_VRAM_UNTIL - 1) >> 16); p++)
 		this->waitTable[p].slots = true;
 	// The board's (#313): each access catches it up, and one the data port can't serve waits for it.

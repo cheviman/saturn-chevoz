@@ -129,6 +129,10 @@ py tests/compare/backup_images.py build/chevoz_headless <bios> <roms dir> <work 
 image at power-on when the file exists, the even byte chip 0, and writes it back when a program cycle changed it
 (#316). The byte order against a cartridge's dump is not checked.
 
+`--cart ram-4m-saroo` puts the 4 MB RAM cartridge as a SAROO serves it (#228): `ram-4m`, with the FPGA's line of
+8 bytes and its SDRAM's refresh, so that with the SCU's external wait of CS0 off (ASR0, A0EWT) a few reads take the
+word the cartridge gave before. How it is timed, and what of it is chosen and not known: `src/cart/saroo_ram.h`.
+
 `--backup-keep` loads those three images and never writes them, so a check that starts from a given memory starts
 from it every time (#358). Without it, a run that changes an image says so on stderr.
 
