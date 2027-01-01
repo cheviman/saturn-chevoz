@@ -2,9 +2,9 @@
  *    Name:         ui_dev.cpp
  *    Description:  chevoz's development layer (#88's start of #92): the "Development" menu, the "Machine" panel and
  *                  the video viewers (#262, ui_video.h), built only with CHEVOZ_DEV_LAYER, drawn on top of the user layer.
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      29-11-2026
- *    Modified:     22-12-2026 (#137: the set up screen), 21-12-2026 (0.1.1: the video viewers, read on the core's thread between two frames, #262), 03-12-2026
+ *    Modified:     01-01-2027 (0.1.3: the log's boxes wrap and its lines show from the start, #92), 22-12-2026 (#137: the set up screen), 21-12-2026 (0.1.1: the video viewers, read on the core's thread between two frames, #262), 03-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_dev.h"
@@ -33,7 +33,7 @@ namespace app
 	constexpr int MACHINE_H = 280;
 	// The "Log" panel's first-use size at a scale of 1, at the window's bottom left.
 	constexpr int LOG_W = 620;
-	constexpr int LOG_H = 200;
+	constexpr int LOG_H = 330;
 	// The rate plot's height at a scale of 1, in points.
 	constexpr int PLOT_H = 48;
 
@@ -94,6 +94,15 @@ namespace app
 		}
 	}
 
+	// The next box goes beside the last one if it fits in the window, or on a new row: the sources are more than a row holds.
+	static void sameLineIfFits(const char* label)
+	{
+		const ImGuiStyle& style = ImGui::GetStyle();
+		const float box = ImGui::GetFrameHeight() + style.ItemInnerSpacing.x + ImGui::CalcTextSize(label).x;
+		const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+		if(ImGui::GetItemRectMax().x + style.ItemSpacing.x + box <= right) ImGui::SameLine();
+	}
+
 	// The run's one log (#92): the lines of the log file, filtered by level and source.
 	static void drawLog(App& app, float k)
 	{
@@ -115,10 +124,11 @@ namespace app
 			for(size_t i = 0; i < std::size(LOG_SOURCES); i++)
 			{
 				bool shown = !hidden[i];
-				ImGui::SameLine();
+				sameLineIfFits(LOG_SOURCES[i]);
 				if(ImGui::Checkbox(LOG_SOURCES[i], &shown)) hidden[i] = !shown;
 			}
 			// The sources that are off until asked for (debug/log_taps.h): a box on writes them from here on.
+			ImGui::AlignTextToFramePadding();
 			ImGui::TextUnformatted("Record");
 			for(const char* tap : debug::LOG_TAPS)
 			{

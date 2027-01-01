@@ -5,10 +5,11 @@
  *                  no sound device ("-") and with SDL's dummy device, which takes the samples at their own rate, so the
  *                  core is paced as in the window. The lead is then at most the frames the core waits at
  *                  (CORE_AUDIO_FRAMES_AHEAD, core_thread.cpp: three frames of 736 samples at 44,100 Hz, 50.1 ms).
- *                  The program is a boot ROM that loops.
- *    Version:      0.1.0
+ *                  The program is a boot ROM that loops. And the "Log" panel at its first size: every box inside it, and
+ *                  room for LOG_LINES_SEEN lines (#92).
+ *    Version:      0.1.1
  *    Created:      27-12-2026
- *    Modified:     27-12-2026
+ *    Modified:     01-01-2027 (0.1.1: the Log panel's first size, #92), 27-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_dev.h"
@@ -17,6 +18,7 @@
 #include "test_discs.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 #include "imgui_impl_null.h"
 
 #include <chrono>
@@ -33,6 +35,8 @@ constexpr uint32_t CODE_AT = 0x100;
 constexpr uint32_t RESET_SP = 0x06100000;
 // Three frames of the SCSP's sound: 44,100 / 60 rounded up, 736 samples each.
 constexpr double LEAD_MAX_MS = 3 * 736 * 1000.0 / 44100;
+// What the log must show before anybody makes its panel taller: a run's first lines (chevoz's own are four).
+constexpr int LOG_LINES_SEEN = 5;
 
 static int failures = 0;
 
@@ -99,6 +103,22 @@ int main(int argc, char** argv)
 	theme::apply(1.0f);
 
 	expect(draw(app).find("No disc running.") != std::string::npos, "control: with no run, the panel says so");
+
+	{
+		draw(app);
+		const ImGuiWindow* log = ImGui::FindWindowByName("Log");
+		const ImGuiWindow* lines = nullptr;
+		for(const ImGuiWindow* w : ImGui::GetCurrentContext()->Windows) if(log && w->ParentWindow == log) lines = w;
+		expect(log != nullptr && lines != nullptr, "the Log panel and its lines are drawn");
+		if(log && lines)
+		{
+			expect(log->ScrollMax.x <= 0, "every box of the log is inside its panel: " + std::to_string(log->ScrollMax.x) + " points out");
+			const float line = app.fonts.mono->LegacySize + ImGui::GetStyle().ItemSpacing.y;
+			const float room = lines->InnerRect.GetHeight();
+			std::cout << "log: room for " << room / line << " lines" << std::endl;
+			expect(room >= LOG_LINES_SEEN * line, "the log opens with room for its lines: " + std::to_string(room / line));
+		}
+	}
 
 	std::string error;
 	{
